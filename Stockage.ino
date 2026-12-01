@@ -511,6 +511,10 @@ void DeserializeConfiguration(String json) {
                               : conf["PureControlCanal" + String(i)].as<int>();
     PureControlId[i] = conf["PureControlId" + String(i)] | PureControlId[i];
   }
+  PureControlPelletIP = conf["PureControlPelletIP"] | PureControlPelletIP;
+  PureControlPelletId = conf["PureControlPelletId"] | PureControlPelletId;
+  PureControlPelletPeriodeMinutes =
+    conf["PureControlPelletPeriodeMinutes"] | PureControlPelletPeriodeMinutes;
   MQTTRepet = conf["MQTTRepet"];
   MQTTIP = conf["MQTTIP"];
   MQTTHost = conf["MQTTHost"].as<String>();
@@ -662,6 +666,9 @@ String SerializeConfiguration() {
     conf["PureControlCanal" + String(i)] = PureControlCanal[i];
     conf["PureControlId" + String(i)] = PureControlId[i];
   }
+  conf["PureControlPelletIP"] = PureControlPelletIP;
+  conf["PureControlPelletId"] = PureControlPelletId;
+  conf["PureControlPelletPeriodeMinutes"] = PureControlPelletPeriodeMinutes;
   if (ModePara == 0) {
     MQTTRepet = 0;
     subMQTT = 0;

@@ -771,6 +771,9 @@ void handlePureControlConfig() {
   JsonDocument document;
   document["apiToken"] = PureControlApiToken;
   document["periodeMinutes"] = PureControlPeriodeMinutes;
+  document["pelletIP"] = PureControlPelletIP;
+  document["pelletId"] = PureControlPelletId;
+  document["pelletPeriodeMinutes"] = PureControlPelletPeriodeMinutes;
   JsonArray nomsCanaux = document["nomsCanaux"].to<JsonArray>();
   JsonArray elements = document["elements"].to<JsonArray>();
   for (int i = 0; i < 4; i++) {
@@ -821,6 +824,30 @@ void handlePureControlSave() {
   }
   unsigned int periode = static_cast<unsigned int>(periodeRecue);
 
+  if (!document["pelletIP"].is<const char *>() ||
+      !document["pelletId"].is<const char *>() ||
+      !document["pelletPeriodeMinutes"].is<int>()) {
+    server.send(400, "text/plain", "Configuration pellets invalide.");
+    return;
+  }
+  String pelletIP = document["pelletIP"].as<String>();
+  IPAddress adressePellets;
+  if (pelletIP.length() == 0 || pelletIP.length() > 15 || !adressePellets.fromString(pelletIP)) {
+    server.send(400, "text/plain", "L'adresse IP du boîtier pellets est invalide.");
+    return;
+  }
+  String pelletId = document["pelletId"].as<String>();
+  if (pelletId.length() > 0 && !IdentifiantPureControlValide(pelletId)) {
+    server.send(400, "text/plain", "L'ID PureControl pellets doit être numérique et non nul.");
+    return;
+  }
+  int pelletPeriodeRecue = document["pelletPeriodeMinutes"].as<int>();
+  if (pelletPeriodeRecue < 0 || pelletPeriodeRecue > 1440) {
+    server.send(400, "text/plain", "La période pellets doit être comprise entre 0 et 1440 minutes.");
+    return;
+  }
+  unsigned int pelletPeriode = static_cast<unsigned int>(pelletPeriodeRecue);
+
   JsonArrayConst elements = document["elements"].as<JsonArrayConst>();
   if (elements.isNull() || elements.size() != 4) {
     server.send(400, "text/plain", "Quatre éléments de configuration sont requis.");
@@ -860,11 +887,18 @@ void handlePureControlSave() {
           return;
         }
       }
+      if (identifiants[i] == pelletId) {
+        server.send(400, "text/plain", "L'ID PureControl pellets doit être différent des IDs température.");
+        return;
+      }
     }
   }
 
   String ancienToken = PureControlApiToken;
   unsigned int anciennePeriode = PureControlPeriodeMinutes;
+  String anciennePelletIP = PureControlPelletIP;
+  String ancienPelletId = PureControlPelletId;
+  unsigned int anciennePelletPeriode = PureControlPelletPeriodeMinutes;
   int anciensCanaux[4];
   String anciensIdentifiants[4];
   for (int i = 0; i < 4; i++) {
@@ -875,10 +909,16 @@ void handlePureControlSave() {
   }
   PureControlApiToken = token;
   PureControlPeriodeMinutes = periode;
+  PureControlPelletIP = pelletIP;
+  PureControlPelletId = pelletId;
+  PureControlPelletPeriodeMinutes = pelletPeriode;
 
   if (!RecordFichierParametres()) {
     PureControlApiToken = ancienToken;
     PureControlPeriodeMinutes = anciennePeriode;
+    PureControlPelletIP = anciennePelletIP;
+    PureControlPelletId = ancienPelletId;
+    PureControlPelletPeriodeMinutes = anciennePelletPeriode;
     for (int i = 0; i < 4; i++) {
       PureControlCanal[i] = anciensCanaux[i];
       PureControlId[i] = anciensIdentifiants[i];

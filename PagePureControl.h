@@ -19,7 +19,7 @@ const char *PureControlHtml = R"====(
 </head>
 <body onload="SetHautBas(); ChargerPureControl();">
   <div id="lesOnglets"></div>
-  <h2>Envoi des températures vers PureControl</h2>
+  <h2>Envoi des mesures vers PureControl</h2>
   <div class="pc-zone">
     <div class="pc-ligne">
       <label for="pcToken">API token (32 caractères) :</label>
@@ -34,6 +34,22 @@ const char *PureControlHtml = R"====(
     <strong>Valeurs à envoyer</strong>
     <p>Associez chaque ID PureControl à un canal de température du routeur. Les deux premiers éléments sont préconfigurés sur les canaux 0 et 1.</p>
     <div id="pcElements"></div>
+  </div>
+  <div class="pc-zone">
+    <strong>Consommation de pellets</strong>
+    <p>La consommation envoyée est la différence entre deux relevés du total cumulatif PQT, dans la même unité. Le premier relevé, ainsi qu'un relevé après redémarrage, remise à zéro ou intervalle manqué, sert uniquement de référence.</p>
+    <div class="pc-ligne">
+      <label for="pcPelletIP">Adresse IP du boîtier pellets :</label>
+      <input id="pcPelletIP" type="text" inputmode="decimal" maxlength="15" placeholder="192.168.0.11">
+    </div>
+    <div class="pc-ligne">
+      <label for="pcPelletId">ID PureControl pour la consommation :</label>
+      <input id="pcPelletId" type="text" inputmode="numeric" maxlength="10" placeholder="ex. 123456">
+    </div>
+    <div class="pc-ligne">
+      <label for="pcPelletPeriode">Période d'envoi pellets (minutes, 0 = désactivé) :</label>
+      <input id="pcPelletPeriode" type="number" min="0" max="1440" step="1" value="30">
+    </div>
   </div>
   <div class="pc-action">
     <button class="bouton" type="button" onclick="EnregistrerPureControl()">Sauvegarder</button>
@@ -100,6 +116,9 @@ const char *PureControlHtml = R"====(
         const config = await reponse.json();
         document.getElementById("pcToken").value = config.apiToken || "";
         document.getElementById("pcPeriode").value = config.periodeMinutes;
+        document.getElementById("pcPelletIP").value = config.pelletIP || "192.168.0.11";
+        document.getElementById("pcPelletId").value = config.pelletId || "";
+        document.getElementById("pcPelletPeriode").value = config.pelletPeriodeMinutes ?? 30;
         CreerElementsPureControl(config.nomsCanaux || [], config.elements || []);
       } catch (erreur) {
         CreerElementsPureControl([], []);
@@ -110,6 +129,9 @@ const char *PureControlHtml = R"====(
     async function EnregistrerPureControl() {
       const token = document.getElementById("pcToken").value;
       const periodeMinutes = Number(document.getElementById("pcPeriode").value);
+      const pelletIP = document.getElementById("pcPelletIP").value.trim();
+      const pelletId = document.getElementById("pcPelletId").value.trim();
+      const pelletPeriodeMinutes = Number(document.getElementById("pcPelletPeriode").value);
       const elements = [];
       for (let i = 0; i < PC_NB_ELEMENTS; i++) {
         elements.push({
@@ -122,7 +144,14 @@ const char *PureControlHtml = R"====(
         const reponse = await fetch("/PureControlConfig", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ apiToken: token, periodeMinutes, elements })
+          body: JSON.stringify({
+            apiToken: token,
+            periodeMinutes,
+            elements,
+            pelletIP,
+            pelletId,
+            pelletPeriodeMinutes
+          })
         });
         const message = await reponse.text();
         if (!reponse.ok) throw new Error(message || ("Erreur HTTP " + reponse.status));
