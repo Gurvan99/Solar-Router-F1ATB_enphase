@@ -54,6 +54,8 @@ make run
 
 - SOC JSON valide de 0 à 100 et rejet des valeurs manquantes, nulles, non
   entières, négatives ou hors plage ;
+- lecture de `solarInputPower` (valeurs JSON valides et invalides) et intégration
+  de la puissance solaire en Wh ;
 - réserve basée sur `outputPackPower` : `min(réglage, puissance mesurée) + puissance d'amorçage`, réglée dans l'interface (10 W par défaut) ;
 - désactivation pour les entrées invalides, une autre source, un seuil non
   atteint, une batterie qui ne charge pas ou une batterie pleine ;

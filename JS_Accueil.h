@@ -58,6 +58,8 @@ async function LoadData() {
         const G0 = groupes[0].split(RS);
         const G1 = groupes[1].split(RS);
         const G2 = groupes.length > 2 ? groupes[2].split(RS) : []; // Initialisation sûre de G2
+        const G4 = groupes.length > 4 ? groupes[4].split(RS) : [];
+        const G5 = groupes.length > 5 ? groupes[5].split(RS) : [];
 
         // Affectation des variables principales
         GID('date').innerHTML = G0[1];
@@ -70,18 +72,12 @@ async function LoadData() {
 
         // --- Affectation des valeurs Maison (G1) ---
         // Utilisation d'un tableau pour réduire la répétition
-        const elementsMaison = ['PwS_M', 'PwI_M', 'PVAS_M', 'PVAI_M', 'EAJS_M', 'EAJI_M', 'EAS_M', 'EAI_M'];
-        for (let i = 0; i < elementsMaison.length; i++) {
-            GID(elementsMaison[i]).innerHTML = LaVal(G1[i]);
+        const elementsMaison = [['PwS_M', 0], ['PwI_M', 1], ['EAJS_M', 4], ['EAJI_M', 5]];
+        for (const [element, index] of elementsMaison) {
+            GID(element).innerHTML = LaVal(G1[index]);
         }
-        
-        
-        PuisMaxS_M = Math.max(PuisMaxS_M, G1[0]); 
-        PuisMaxI_M = Math.max(PuisMaxI_M, G1[1]); 
-        GID('PMS_M').innerHTML = LaVal(PuisMaxS_M);
-        GID('PMI_M').innerHTML = LaVal(PuisMaxI_M);
 
-     
+
 )===="
 #ifndef ROUTEUR_NO_HISTOGRAMMES
 R"====(
@@ -132,21 +128,12 @@ R"====(
         // --- Traitement des données Triac/SSR (G2) ---
         // Vérifie si la bi-sonde est active ET si les données du groupe 2 sont présentes
         if (biSonde && groupes.length >= 3 && F.nomSondeFixe !== "") {
-            
+
             // Utilisation d'un tableau pour réduire la répétition (éléments T)
-            const elementsTriac = ['PwS_T', 'PwI_T', 'PVAS_T', 'PVAI_T', 'EAJS_T', 'EAJI_T', 'EAS_T', 'EAI_T'];
-            for (let i = 0; i < elementsTriac.length; i++) {
-                GID(elementsTriac[i]).innerHTML = LaVal(G2[i]);
+            const elementsTriac = [['PwS_T', 0], ['PwI_T', 1], ['EAJS_T', 4], ['EAJI_T', 5]];
+            for (const [element, index] of elementsTriac) {
+                GID(element).innerHTML = LaVal(G2[index]);
             }
-            
-            // Mise à jour des puissances maximales du Triac
-            const PwS_T = parseInt(G2[0], 10) ;
-            const PwI_T = parseInt(G2[1], 10) ;
-            PuisMaxS_T = Math.max(PuisMaxS_T, PwS_T);
-            PuisMaxI_T = Math.max(PuisMaxI_T, PwI_T);
-            
-            GID('PMS_T').innerHTML = LaVal(PuisMaxS_T);
-            GID('PMI_T').innerHTML = LaVal(PuisMaxI_T);
 
 )===="
 #ifndef ROUTEUR_NO_HISTOGRAMMES
@@ -157,6 +144,34 @@ R"====(
 #endif
 R"====(
         }
+
+        const zendureMesures = GID('zendureMesures');
+        zendureMesures.style.display = Source_data === 'Zendure' ? 'grid' : 'none';
+        const valeurZendure = (indexValeur, indexValidite, decimales) => {
+            if (Source_data !== 'Zendure' || G4[indexValidite] !== '1') return '—';
+            const valeur = Number(G4[indexValeur]);
+            return Number.isFinite(valeur)
+                ? valeur.toLocaleString('fr-FR', { maximumFractionDigits: decimales })
+                : '—';
+        };
+        GID('zendureSolaireW').textContent = valeurZendure(0, 1, 1);
+        GID('zendureBatterieW').textContent = valeurZendure(2, 3, 1);
+        GID('zendureSolaireWh').textContent = valeurZendure(4, 5, 0);
+        GID('zendureBatterieWh').textContent = valeurZendure(6, 7, 0);
+
+        const consommationPelletsJour = G5[1] === '1' ? Number(G5[0]) : NaN;
+        GID('pelletsJour').textContent =
+            Number.isFinite(consommationPelletsJour) && consommationPelletsJour >= 0
+                ? consommationPelletsJour.toLocaleString('fr-FR', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                })
+                : '—';
+        const compteurPellets = G5[3] === '1' ? Number(G5[2]) : NaN;
+        GID('pelletsCompteur').textContent =
+            Number.isFinite(compteurPellets) && compteurPellets >= 0
+                ? compteurPellets.toLocaleString('fr-FR', { maximumFractionDigits: 2 })
+                : '—';
 
         AdaptationSource();
 

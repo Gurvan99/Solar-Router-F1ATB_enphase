@@ -158,7 +158,8 @@ const char *PageRapide = R"====(
           ["PowerSecteur (Pw)", data.PowerSecteur, "W"],
           ["PwBattery", data.PwBattery, "W"],
           ["PwBatteryCharge", data.PwBatteryCharge, "W"],
-          ["BatteryStatus", data.BatteryStatus, "%"]
+          ["BatteryStatus", data.BatteryStatus, "%"],
+          ["Production solaire du jour", data.EnergieSolaireZendureJourWh, "Wh"]
         ];
         for (const [nom, valeur, unite] of mesuresZendure) {
           const ligne = document.createElement("li");

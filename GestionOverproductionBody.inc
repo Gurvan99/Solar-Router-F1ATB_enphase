@@ -17,11 +17,16 @@
   bool reserveZendure = (ReserveBatterieZendure > 0 && Source == "Zendure");
   if (NbActions == 0) LissageLong = true;  //Cas d'un capteur seul et actions déporté sur autre ESP
   for (int i = 0; i < NbActions; i++) {
+    EtatRoutageDebug[i] = EtatDebugRoutage{};
+    EtatRoutageDebug[i].actif = LesActions[i].Actif != MODE_INACTIF;
+    EtatRoutageDebug[i].puissance = Puissance;
+
     Actif[i] = LesActions[i].Actif;                                                                                //0=Inactif,1=Decoupe ou On/Off, 2=Multi, 3= Train , 4=PWM, 5=Demi-Sinus
     if (Actif[i] == MODE_MULTISINUS || Actif[i] == MODE_TRAINSINUS || Actif[i] == MODE_DEMISINUS) lissage = true;  //En RAM
     forceOff = false;
 
     LeCanalTemp = LesActions[i].CanalTempEnCours(HeureCouranteDeci);
+    EtatRoutageDebug[i].canalTemp = LeCanalTemp;
     float laTemperature = -120;
     if (LeCanalTemp >= 0) {
       if (TemperatureValide[LeCanalTemp] > 0) {  //La température de ce canal est valide
@@ -30,11 +35,84 @@
         forceOff = true;
       }
     }
+    EtatRoutageDebug[i].temperature = laTemperature;
     float PuissanceAction = ZendureReserve::CalculerPuissanceAction(
         Puissance, ReserveBatterieZendure, reserveZendure,
         LesActions[i].TreserveBatt, laTemperature, PwBatteryCharge,
         BatteryStatus, AmorceBatterieZendure);
+    EtatRoutageDebug[i].puissanceAction = PuissanceAction;
+    EtatRoutageDebug[i].reserveW = PuissanceAction - Puissance;
+    if (fabsf(EtatRoutageDebug[i].reserveW) > 0.5f) {
+      EtatRoutageDebug[i].motifs |= DEBUG_RESERVE_ZENDURE;
+    }
     Action::ParaPeriode P = LesActions[i].ParaEnCours(HeureCouranteDeci, laTemperature, LTARFbin, Retard[i]);  //Type: 0=NO,1=OFF,2=ON,3=PW,4=Triac
+    EtatRoutageDebug[i].typeEffectif = P.Type;
+    EtatRoutageDebug[i].vmin = P.Vmin;
+    EtatRoutageDebug[i].vmax = P.Vmax;
+    EtatRoutageDebug[i].seuil = float(P.Vmin);
+    EtatRoutageDebug[i].vmaxW = float(P.Vmax);
+
+    int periodeDebug = -1;
+    for (int p = 0; p < LesActions[i].NbPeriode; p++) {
+      if (HeureCouranteDeci >= LesActions[i].Hdeb[p] &&
+          HeureCouranteDeci <= LesActions[i].Hfin[p]) {
+        periodeDebug = p;
+        EtatRoutageDebug[i].typeConfigure = LesActions[i].Type[p];
+      }
+    }
+    EtatRoutageDebug[i].periode = periodeDebug;
+    if (periodeDebug >= 0) {
+      EtatRoutageDebug[i].motifs |= DEBUG_PERIODE;
+      if (LTARFbin > 0 &&
+          (LTARFbin & LesActions[i].Tarif[periodeDebug]) == 0) {
+        EtatRoutageDebug[i].motifs |= DEBUG_TARIF;
+      }
+      if (LesActions[i].SelAct[periodeDebug] != 255) {
+        if (LesActions[i].Hmin[periodeDebug] != 0 &&
+            (LesActions[i].Hmin[periodeDebug] > LesActions[i].ExtHequiv ||
+             LesActions[i].ExtValide == 0)) {
+          EtatRoutageDebug[i].motifs |= DEBUG_CONDITION_EXTERNE;
+        }
+        if (LesActions[i].Hmax[periodeDebug] != 0 &&
+            (LesActions[i].Hmax[periodeDebug] < LesActions[i].ExtHequiv ||
+             LesActions[i].ExtValide == 0)) {
+          EtatRoutageDebug[i].motifs |= DEBUG_CONDITION_EXTERNE;
+        }
+        if (LesActions[i].Ooff[periodeDebug] != 0 &&
+            ((int(LesActions[i].Ooff[periodeDebug]) >= LesActions[i].ExtOuvert &&
+              Retard[i] != 100) ||
+             LesActions[i].ExtValide == 0)) {
+          EtatRoutageDebug[i].motifs |= DEBUG_CONDITION_EXTERNE;
+        }
+        if (LesActions[i].O_on[periodeDebug] != 0 &&
+            ((int(LesActions[i].O_on[periodeDebug]) > LesActions[i].ExtOuvert &&
+              Retard[i] == 100) ||
+             LesActions[i].ExtValide == 0)) {
+          EtatRoutageDebug[i].motifs |= DEBUG_CONDITION_EXTERNE;
+        }
+      }
+      if (ModeVacances &&
+          LesActions[i].Type[periodeDebug] == 2) {
+        EtatRoutageDebug[i].motifs |= DEBUG_VACANCES;
+      }
+      if (!ModeVacances && LesActions[i].Type[periodeDebug] == 3 &&
+          laTemperature > -100.0f &&
+          LesActions[i].TinfForce[periodeDebug] > -1500 &&
+          LesActions[i].TsupForce[periodeDebug] > -1500 &&
+          LesActions[i].TinfForce[periodeDebug] <
+              LesActions[i].TsupForce[periodeDebug] &&
+          P.Type == 2) {
+        EtatRoutageDebug[i].motifs |= DEBUG_SECURITE_TEMPERATURE;
+      }
+    }
+    if (forceOff) {
+      EtatRoutageDebug[i].motifs |= DEBUG_TEMPERATURE_INVALIDE;
+    }
+    if (LesActions[i].tOnOff > 0) {
+      EtatRoutageDebug[i].motifs |= DEBUG_FORCE_ON;
+    } else if (LesActions[i].tOnOff < 0) {
+      EtatRoutageDebug[i].motifs |= DEBUG_FORCE_OFF;
+    }
     if (forceOff) {
       P.Type = 1;  //  on arrete
     }
@@ -97,7 +175,19 @@
       IntegrErrorPw[i] = 100.0;
       IntegrErrorPwSecu[i] = 0;
     }
+    EtatRoutageDebug[i].typeEffectif = P.Type;
+    EtatRoutageDebug[i].erreur = ErrorPw;
+    EtatRoutageDebug[i].integral = IntegrErrorPw[i];
+    EtatRoutageDebug[i].proportionnel = Propor[i];
+    EtatRoutageDebug[i].derivee = DeriveF[i];
+    EtatRoutageDebug[i].retardF = RetardF[i];
+    EtatRoutageDebug[i].enRoutage = (P.Type == 3 || P.Type == 4);
+    if (P.Type == 2 && PuissanceMaxSoutirage > 0 &&
+        IntegrErrorPwSecu[i] > 0.5f) {
+      EtatRoutageDebug[i].motifs |= DEBUG_SECURITE_SOUTIRAGE;
+    }
     Retard[i] = round(RetardF[i]);         //Valeure entiere pour piloter le Triac et les relais
+    EtatRoutageDebug[i].retard = Retard[i];
     if (RetardVx == i && Actif[i] != 0) {  //Affiche calcul retards port série ou Telnet
       char buffer[50];
       snprintf(buffer, sizeof(buffer), "Ecart= %4.0fW Retard= %3u P= %4.1f I= %4.1f D= %4.1f", ErrorPw, Retard[i], Propor[i], IntegrErrorPw[i], DeriveF[i]);

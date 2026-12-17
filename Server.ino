@@ -6,6 +6,14 @@ bool opened = false;
 String ConfImport;
 void Init_Server() {
   // Init Web Server on port 80
+#ifdef ROUTEUR_DIAGNOSTIC_WEB
+  server.on("/ajax_diagnostic", HTTP_GET, handleDiagnostic);
+  WiFi.onEvent([](WiFiEvent_t evenement) {
+    if (evenement == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      DIAGNOSTIC_ERREUR(WifiDeconnexion);
+    }
+  });
+#endif
   server.on("/", handleRoot);
   server.on("/rapide", handleRapide);
   server.on("/ajax_rapide", handleAjaxRapide);
@@ -40,6 +48,7 @@ void Init_Server() {
   server.on("/ajax_histo1an", handleAjaxHisto1an);
   server.on("/ajax_dataRMS", handleAjaxRMS);
   server.on("/ajax_dataESP32", handleAjaxESP32);
+  server.on("/ajax_debugRoutage", handleAjaxDebugRoutage);
   server.on("/ajax_data", handleAjaxData);
 #ifndef ROUTEUR_NO_HISTOGRAMMES
   server.on("/ajax_data10mn", handleAjaxData10mn);
@@ -166,14 +175,17 @@ void Init_Server() {
 }
 
 void handleRoot() {  // Pages principales
+  DIAGNOSTIC_CHRONO(Html);
 
   server.send(200, "text/html", MainHtml);
 }
 void handleRapide() {
+  DIAGNOSTIC_CHRONO(Html);
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "text/html", PageRapide);
 }
 void handleAjaxRapide() {
+  DIAGNOSTIC_CHRONO(AjaxRapide);
   JsonDocument doc;
   const bool compteurSecondaire = nomSondeFixe != "" &&
       (Source_data == "UxIx2" ||
@@ -189,7 +201,11 @@ void handleAjaxRapide() {
     } else {
       doc["PowerSecteur"] = nullptr;
     }
-    doc["PwBattery"] = PwBattery;
+    if (ZendurePuissanceBatterieValide) {
+      doc["PwBattery"] = PwBattery;
+    } else {
+      doc["PwBattery"] = nullptr;
+    }
     if (PwBatteryCharge >= 0) {
       doc["PwBatteryCharge"] = PwBatteryCharge;
     } else {
@@ -199,6 +215,11 @@ void handleAjaxRapide() {
       doc["BatteryStatus"] = BatteryStatus;
     } else {
       doc["BatteryStatus"] = nullptr;
+    }
+    if (EnergieSolaireZendureValide) {
+      doc["EnergieSolaireZendureJourWh"] = EnergieSolaireZendureJourWh;
+    } else {
+      doc["EnergieSolaireZendureJourWh"] = nullptr;
     }
   }
   doc["secondaire"] = compteurSecondaire;
@@ -470,6 +491,60 @@ void handleAjaxHisto48h() {  // Envoi Historique de 50h (600points) toutes les 5
   server.send(200, "text/html", Pmaxi + GS + S + GS + T + GS + U + Ouverture);
 }
 #endif
+void handleAjaxDebugRoutage() {
+  JsonDocument doc;
+  doc["heure"] = HeureCouranteDeci;
+  doc["puissance"] = float(PuissanceS_M - PuissanceI_M);
+  doc["tarif"] = LTARF;
+  doc["modeVacances"] = ModeVacances;
+  doc["reserveZendure"] = ReserveBatterieZendure;
+  doc["puissanceMaxSoutirage"] = PuissanceMaxSoutirage;
+
+  JsonArray actions = doc["actions"].to<JsonArray>();
+  for (int i = 0; i < NbActions; i++) {
+    const EtatDebugRoutage &etat = EtatRoutageDebug[i];
+    JsonObject action = actions.add<JsonObject>();
+    action["id"] = i;
+    action["nom"] = LesActions[i].Titre;
+    action["actif"] = etat.actif;
+    action["mode"] = LesActions[i].Actif;
+    action["canalTemp"] = etat.canalTemp;
+    action["temperature"] = etat.temperature;
+    action["periode"] = etat.periode;
+    action["typeConfigure"] = etat.typeConfigure;
+    action["typeEffectif"] = etat.typeEffectif;
+    action["vmin"] = etat.vmin;
+    action["vmax"] = etat.vmax;
+    action["puissanceAction"] = etat.puissanceAction;
+    action["reserveW"] = etat.reserveW;
+    action["erreur"] = etat.erreur;
+    action["integral"] = etat.integral;
+    action["proportionnel"] = etat.proportionnel;
+    action["derivee"] = etat.derivee;
+    action["retardF"] = etat.retardF;
+    action["retard"] = etat.retard;
+    action["ouverture"] = 100 - etat.retard;
+    action["enRoutage"] = etat.enRoutage;
+
+    JsonArray motifs = action["motifs"].to<JsonArray>();
+    if (etat.motifs & DEBUG_PERIODE) motifs.add("periode_ok");
+    if (etat.motifs & DEBUG_TEMPERATURE_INVALIDE) motifs.add("temperature_invalide");
+    if (etat.motifs & DEBUG_TARIF) motifs.add("tarif_exclu");
+    if (etat.motifs & DEBUG_CONDITION_EXTERNE) motifs.add("condition_externe");
+    if (etat.motifs & DEBUG_VACANCES) motifs.add("vacances_on_exclu");
+    if (etat.motifs & DEBUG_FORCE_OFF) motifs.add("force_off");
+    if (etat.motifs & DEBUG_FORCE_ON) motifs.add("force_on");
+    if (etat.motifs & DEBUG_SECURITE_TEMPERATURE) motifs.add("securite_temperature");
+    if (etat.motifs & DEBUG_RESERVE_ZENDURE) motifs.add("reserve_zendure");
+    if (etat.motifs & DEBUG_SECURITE_SOUTIRAGE) motifs.add("securite_soutirage");
+  }
+
+  String reponse;
+  serializeJson(doc, reponse);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", reponse);
+}
+
 void handleAjaxESP32() {  // Envoi des dernières infos sur l'ESP32
   IT10ms = 0;
   IT10ms_in = 0;
@@ -525,6 +600,7 @@ void handleAjaxHisto1an() {  // Envoi Historique Energie quotiiienne sur 1 an 37
   envoyerHistoriqueEnergie(server);  // envoi direct depuis la fonction qui produit les données
 }
 void handleAjaxData() {  // Données page d'accueil
+  DIAGNOSTIC_CHRONO(AjaxData);
   String DateLast = "Attente d'une mise à l'heure par internet";
   if (Horloge == 1)
     DateLast = "Attente d'une mise à l'heure par le Linky";
@@ -558,10 +634,30 @@ void handleAjaxData() {  // Données page d'accueil
 	}
 // --- FIN ---
   S += FS + "Fin\r";
+	S += GS
+	  + String(ZendurePuissanceSolaireValide ? ZendurePuissanceSolaire : 0.0F)
+	  + RS + (ZendurePuissanceSolaireValide ? "1" : "0")
+	  + RS + String(ZendurePuissanceBatterieValide ? PwBattery : 0.0F)
+	  + RS + (ZendurePuissanceBatterieValide ? "1" : "0")
+	  + RS + String(EnergieSolaireZendureValide ? EnergieSolaireZendureJourWh : 0.0)
+	  + RS + (EnergieSolaireZendureValide ? "1" : "0")
+	  + RS + String(EnergieBatterieZendureValide ? EnergieBatterieZendureJourWh : 0.0)
+	  + RS + (EnergieBatterieZendureValide ? "1" : "0");
+
+  double consommationPelletsJour = 0;
+  const bool consommationPelletsJourValide =
+    LireConsommationPelletsJour(consommationPelletsJour);
+  double compteurPellets = 0;
+  const bool compteurPelletsValide = LireDernierCompteurPellets(compteurPellets);
+  S += GS + (consommationPelletsJourValide ? String(consommationPelletsJour, 2) : "")
+    + RS + (consommationPelletsJourValide ? "1" : "0")
+    + RS + (compteurPelletsValide ? String(compteurPellets, 2) : "")
+    + RS + (compteurPelletsValide ? "1" : "0");
 
   server.send(200, "text/html", S);
 }
 void handleAjax_etatActions() {
+  DIAGNOSTIC_CHRONO(AjaxActions);
   int Force = server.arg("Force").toInt();
   int NumAction = server.arg("NumAction").toInt();
   ExtraitCookie();
@@ -769,7 +865,8 @@ void handlePureControlConfig() {
   if (!AuthentifierConfiguration()) return;
 
   JsonDocument document;
-  document["apiToken"] = PureControlApiToken;
+  document["clientId"] = PureControlClientId;
+  document["clientSecretConfigured"] = PureControlClientSecret.length() > 0;
   document["periodeMinutes"] = PureControlPeriodeMinutes;
   document["pelletIP"] = PureControlPelletIP;
   document["pelletId"] = PureControlPelletId;
@@ -798,20 +895,46 @@ void handlePureControlSave() {
     return;
   }
 
-  if (!document["apiToken"].is<const char *>()) {
-    server.send(400, "text/plain", "Token API invalide.");
+  if (!document["clientId"].is<const char *>() ||
+      !document["clientSecret"].is<const char *>() ||
+      !document["clearCredentials"].is<bool>()) {
+    server.send(400, "text/plain", "Identifiants OAuth invalides.");
     return;
   }
-  String token = document["apiToken"].as<String>();
-  if (token.length() != 0 && token.length() != 32) {
-    server.send(400, "text/plain", "Le token API doit contenir exactement 32 caractères.");
+  String clientId = document["clientId"].as<String>();
+  String secretRecu = document["clientSecret"].as<String>();
+  const bool effacerIdentifiants = document["clearCredentials"].as<bool>();
+  if (clientId.length() > 128 || secretRecu.length() > 256) {
+    server.send(400, "text/plain", "L'identifiant ou le secret OAuth dépasse la longueur maximale.");
     return;
   }
-  for (size_t i = 0; i < token.length(); i++) {
-    if (token[i] < 0x21 || token[i] > 0x7e) {
-      server.send(400, "text/plain", "Le token API ne doit pas contenir d'espace ni de caractère de contrôle.");
+  for (size_t i = 0; i < clientId.length(); i++) {
+    if (clientId[i] < 0x21 || clientId[i] > 0x7e) {
+      server.send(400, "text/plain", "Le Client ID ne doit contenir ni espace ni caractère de contrôle.");
       return;
     }
+  }
+  for (size_t i = 0; i < secretRecu.length(); i++) {
+    if (secretRecu[i] < 0x21 || secretRecu[i] > 0x7e) {
+      server.send(400, "text/plain", "Le secret OAuth ne doit contenir ni espace ni caractère de contrôle.");
+      return;
+    }
+  }
+  String clientSecret = PureControlClientSecret;
+  if (effacerIdentifiants) {
+    clientId = "";
+    clientSecret = "";
+  } else if (secretRecu.length() > 0) {
+    clientSecret = secretRecu;
+  } else if (clientId.length() == 0) {
+    clientSecret = "";
+  } else if (clientId != PureControlClientId) {
+    server.send(400, "text/plain", "Saisissez le secret correspondant au nouveau Client ID.");
+    return;
+  }
+  if ((clientId.length() == 0) != (clientSecret.length() == 0)) {
+    server.send(400, "text/plain", "Le Client ID et le secret doivent être configurés ensemble.");
+    return;
   }
   if (!document["periodeMinutes"].is<int>()) {
     server.send(400, "text/plain", "Période d'envoi invalide");
@@ -894,7 +1017,8 @@ void handlePureControlSave() {
     }
   }
 
-  String ancienToken = PureControlApiToken;
+  String ancienClientId = PureControlClientId;
+  String ancienClientSecret = PureControlClientSecret;
   unsigned int anciennePeriode = PureControlPeriodeMinutes;
   String anciennePelletIP = PureControlPelletIP;
   String ancienPelletId = PureControlPelletId;
@@ -907,14 +1031,16 @@ void handlePureControlSave() {
     PureControlCanal[i] = canaux[i];
     PureControlId[i] = identifiants[i];
   }
-  PureControlApiToken = token;
+  PureControlClientId = clientId;
+  PureControlClientSecret = clientSecret;
   PureControlPeriodeMinutes = periode;
   PureControlPelletIP = pelletIP;
   PureControlPelletId = pelletId;
   PureControlPelletPeriodeMinutes = pelletPeriode;
 
   if (!RecordFichierParametres()) {
-    PureControlApiToken = ancienToken;
+    PureControlClientId = ancienClientId;
+    PureControlClientSecret = ancienClientSecret;
     PureControlPeriodeMinutes = anciennePeriode;
     PureControlPelletIP = anciennePelletIP;
     PureControlPelletId = ancienPelletId;
@@ -1283,6 +1409,7 @@ void SendGzipJS(const uint8_t* data, size_t len) {
   server.send_P(200, "text/javascript", (PGM_P)data, len);
 }
 void lectureCookie(const char* S) {
+  DIAGNOSTIC_CHRONO(Html);
   ExtraitCookie();
   if (S != nullptr && S[0] != '\0') {
 
@@ -1345,6 +1472,7 @@ class ChunkedWriter : public Print {
 };
 
 void envoyerHistoriqueEnergie(WebServer &serverRef) {
+  DIAGNOSTIC_CHRONO(Historique);
   JsonDocument doc;
 
   // //Vue par jour/mois Soutiré et Injecté (LittleFS)

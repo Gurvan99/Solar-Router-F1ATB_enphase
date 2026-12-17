@@ -21,6 +21,16 @@ qui répond en JSON, par exemple :
 }
 
 
+
+
+Battery
+{"timestamp":1789546693,"messageId":4,"sn":"EOC1NLNAN494027","version":3,"product":"solarFlow800Plus","properties":
+{"heatState":0,"packInputPower":0,"outputPackPower":0,"outputHomePower":505,"remainOutTime":59940,"packState":0,"electricLevel":9,"gridInputPower":0,"solarInputPower":525,"solarPower1":263,"solarPower2":262,"pass":2,"reverseState":0,"socStatus":0,"hyperTmp":3001,"dcStatus":0,"pvStatus":1,"acStatus":1,"dataReady":1,"gridState":1,"BatVolt":4879,"socLimit":2,"faultLevel":0,"writeRsp":0,"acMode":2,"inputLimit":0,"outputLimit":727,"socSet":1000,"minSoc":100,"gridStandard":1,"gridReverse":1,"inverseMaxPower":800,"lampSwitch":1,"IOTState":2,"factoryModeState":0,"OTAState":0,"oldMode":0,"VoltWakeup":0,"ts":1789546691,"bindstate":0,"tsZone":14,"chargeMaxLimit":900,"smartMode":1,"phaseSwitch":1,"batCalTime":60,"socCompSwitch":0,"packNum":1,"rssi":-72,"is_error":0},
+"packData":
+[{"sn":"CO4ALNAN4903789","packType":70,"socLevel":9,"state":0,"power":0,"maxTemp":2901,"totalVol":4880,"batcur":0,"maxVol":325,"minVol":325,"softVersion":4354,"heatState":0}]}
+
+
+
 Configuration : voir zendure_config.example.json (à copier en
 zendure_config.json et à compléter avec l'IP du compteur).
 
@@ -124,6 +134,46 @@ def read_zendure_report(config):
     }
 
 
+def read_zendure_report_battery(config):
+    """GET http://<zendure_host>/properties/report, équivalent d'une LectureZendure()."""
+    url = f"http://{config['zendure_battery']}/properties/report"
+    try:
+        resp = requests.get(url, timeout=5)
+    except requests.exceptions.RequestException as exc:
+        raise ConfigError(f"Impossible de joindre le compteur Zendure ({url}) : {exc}") from exc
+
+    if resp.status_code != 200:
+        text = resp.text.strip()
+        if len(text) > 500:
+            text = text[:500] + "..."
+        raise ConfigError(f"Lecture Zendure a échoué : HTTP {resp.status_code} - {text!r}")
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise ConfigError(f"Réponse Zendure non-JSON : {resp.text[:200]!r}") from exc
+
+    props = payload.get("properties", {})
+    pack = payload.get("packData", [{}])[0]
+
+    battery_percent = props.get("electricLevel", 0)
+    battery_voltage = props.get("BatVolt", 0) / 100.0
+    solar_power = props.get("solarInputPower", 0)
+    home_power = props.get("outputHomePower", 0)
+    outputPackPower = props.get("outputPackPower", 0)
+
+    log.info(
+        "Battery=%s%% Voltage=%.2fV Solar=%sW Home=%sW outputPackPower=%s",
+        battery_percent,
+        battery_voltage,
+        solar_power,
+        home_power,
+        outputPackPower
+    )
+
+
+
+
 class ZendurePoller:
     """Interroge le compteur Zendure en tâche de fond et garde la dernière lecture en mémoire."""
 
@@ -144,6 +194,7 @@ class ZendurePoller:
         while not self._stop.is_set():
             try:
                 reading = read_zendure_report(self.config)
+                read_zendure_report_battery(self.config)
                 with self.lock:
                     self.last_reading = reading
                     self.last_error = None

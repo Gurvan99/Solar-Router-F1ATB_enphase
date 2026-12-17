@@ -17,6 +17,7 @@ void InitTemperature() {
 }
 
 void LectureTemperature() {
+  DIAGNOSTIC_CHRONO(Temperature);
   float temperature_brute = -127;
   float temperDs18B20[4];
   bool tempInterneOK = true;

@@ -1,6 +1,7 @@
 // **********************************************************************************************
 // *                        MQTT AUTO-DISCOVERY POUR HOME ASSISTANT ou DOMOTICZ                            *
 // **********************************************************************************************
+#include "ReseauBorne.h"
 char DEVICE[300];
 char ESP_ID[15];
 char mdl[30];
@@ -17,6 +18,9 @@ const char *BINS = "binary_sensor";
 const char *SWTC = "switch";
 const char *TXT = "text";
 void GestionMQTT() {
+  if (MQTTHost.length() == 0 && MQTTIP == 0) return;
+
+  DIAGNOSTIC_CHRONO(MQTT);
 
   bool Temper = false;
   if (ModeReseau < 2) {
@@ -51,11 +55,21 @@ bool testMQTTconnected() {
     String TopicA = "Available";
     snprintf(AvailableTopic, sizeof(AvailableTopic), "%s%s/%s", PrefixMQTTEtat, MQTTdeviceName.c_str(), TopicA.c_str());
     if (MQTTTLS == 1) {
+      if (!MemoireSuffisantePourTLS("MQTT")) {
+        PeriodeMQTTMillis = 30000;  // Penalisé 30s, comme un échec de connexion
+        previousMQTTMillis = millis();
+        return false;
+      }
       MqttClientSecure.setInsecure();  // skip verification, comme pour Enphase/RTE ailleurs dans le code
+      // Bornes explicites : par défaut 30 s de connexion TCP et 120 s de négociation TLS,
+      // pendant lesquelles loop() et donc le serveur web sont bloqués.
+      MqttClientSecure.setTimeout(5000);
+      MqttClientSecure.setHandshakeTimeout(TLS_NEGOCIATION_MAX_S);
       clientMQTT.setClient(MqttClientSecure);
     } else {
       clientMQTT.setClient(MqttClient);
     }
+    clientMQTT.setSocketTimeout(5);
     clientMQTT.setServer(host.c_str(), MQTTPort);
     clientMQTT.setCallback(callback);                                                                                         // Déclaration de la fonction de souscription
     if (clientMQTT.connect(MQTTdeviceName.c_str(), MQTTUser.c_str(), MQTTPwd.c_str(), AvailableTopic, 2, true, "offline")) {  // si l'utilisateur est connecté au mqtt

@@ -156,6 +156,97 @@ function creerTableauLinky() {
 // Récupération données ESP32
 // ============================================================================
 
+function LoadDebugRoutage() {
+  const xhttp = new XMLHttpRequest();
+  xhttp.onreadystatechange = function () {
+    if (this.readyState !== 4) return;
+    if (this.status !== 200) {
+      GH("DebugRoutage", "<div class='debugErreur'>Diagnostic routage indisponible.</div>");
+      setTimeout(LoadDebugRoutage, 5000);
+      return;
+    }
+
+    let data;
+    try {
+      data = JSON.parse(this.responseText);
+    } catch (e) {
+      GH("DebugRoutage", "<div class='debugErreur'>Réponse diagnostic routage invalide.</div>");
+      setTimeout(LoadDebugRoutage, 5000);
+      return;
+    }
+
+    const h = parseInt(data.heure, 10) || 0;
+    const heures = Math.floor(h / 100);
+    const minutes = Math.floor((h % 100) * 0.6);
+    const temperature = function (valeur) {
+      return Number.isFinite(valeur) ? valeur.toFixed(1) + " °C" : "—";
+    };
+    const motifs = {
+      periode_ok: "Période trouvée",
+      temperature_invalide: "Température invalide",
+      tarif_exclu: "Tarif exclu",
+      condition_externe: "Condition action externe",
+      vacances_on_exclu: "Mode vacances : période ON exclue",
+      force_off: "Forçage Off",
+      force_on: "Forçage On",
+      securite_temperature: "Sécurité température",
+      reserve_zendure: "Réserve batterie Zendure",
+      securite_soutirage: "Sécurité puissance max soutirage"
+    };
+    let html = "<div id='debugRoutageContexte'>";
+    html += "Heure : " + heures + ":" + String(minutes).padStart(2, "0") +
+      " | Puissance maison : " + Math.round(data.puissance) + " W" +
+      " | Tarif : " + (data.tarif || "—") +
+      " | Vacances : " + (data.modeVacances ? "Oui" : "Non") +
+      " | Réserve Zendure : " + Math.round(data.reserveZendure) + " W" +
+      " | Limite soutirage : " + (data.puissanceMaxSoutirage > 0
+        ? Math.round(data.puissanceMaxSoutirage) + " W" : "désactivée") +
+      "</div>";
+    html += "<table id='debugRoutageTable'><tr>";
+    html += "<th>Action</th><th>Période / température</th><th>Type</th>";
+    html += "<th>Puissance / seuil</th><th>PID</th><th>Résultat</th><th>Motifs</th>";
+    html += "</tr>";
+
+    for (const action of data.actions || []) {
+      const typeNom = ["", "OFF", "ON", "routage PW", "Triac"][action.typeEffectif] || "?";
+      const typeConfig = ["", "OFF", "ON", "PW", "Triac"][action.typeConfigure] || "aucun";
+      const canal = action.canalTemp >= 0 ? " canal " + action.canalTemp : " aucun canal";
+      const nomsMotifs = (action.motifs || []).map(function (motif) {
+        return motifs[motif] || motif;
+      });
+      html += "<tr>";
+      html += "<td><strong>" + action.nom + "</strong><br>ID " + action.id +
+        "<br>Actif : " + (action.actif ? "oui" : "non") +
+        "<br>Mode : " + action.mode + "</td>";
+      html += "<td>Période " + (action.periode >= 0 ? action.periode : "aucune") +
+        canal + "<br>Température : " + temperature(action.temperature) + "</td>";
+      html += "<td>Configuré : " + typeConfig +
+        "<br>Effectif : " + typeNom +
+        "<br>Vmin : " + action.vmin + " W<br>Vmax : " + action.vmax + " %</td>";
+      html += "<td>Maison : " + Math.round(action.puissanceAction) + " W" +
+        "<br>Réserve : " + Math.round(action.reserveW) + " W" +
+        "<br>Écart : " + Math.round(action.erreur) + " W</td>";
+      html += "<td>P : " + action.proportionnel.toFixed(2) +
+        "<br>I : " + action.integral.toFixed(2) +
+        "<br>D : " + action.derivee.toFixed(2) + "</td>";
+      html += "<td>Retard : " + action.retardF.toFixed(1) +
+        " / " + action.retard +
+        "<br>Ouverture : " + action.ouverture + "%" +
+        "<br>" + (action.enRoutage ? "Routage" : "Forcé/arrêt") + "</td>";
+      html += "<td>" + (nomsMotifs.length ? nomsMotifs.join("<br>") : "Aucun motif particulier") + "</td>";
+      html += "</tr>";
+    }
+    if (!data.actions || data.actions.length === 0) {
+      html += "<tr><td colspan='7'>Aucune action active.</td></tr>";
+    }
+    html += "</table>";
+    GH("DebugRoutage", html);
+    setTimeout(LoadDebugRoutage, 5000);
+  };
+  xhttp.open("GET", "/ajax_debugRoutage", true);
+  xhttp.send();
+}
+
 function LoadDataESP32() {
   const xhttp = new XMLHttpRequest();
 
@@ -257,5 +348,6 @@ function SetParaFixe() {
 function SetParaVar() {
   Set_Couleurs();
   LoadData();
+  LoadDebugRoutage();
   LoadDataESP32();
 }

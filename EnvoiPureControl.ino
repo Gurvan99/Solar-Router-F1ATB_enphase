@@ -4,12 +4,17 @@
 #include <time.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "ReseauBorne.h"
 
 const char *PURECONTROL_URL = "https://connect.purecontrol.com/api/v1/time-series";
+const char *PURECONTROL_TOKEN_URL =
+  "https://id.purecontrol.com/realms/public/protocol/openid-connect/token";
 const uint32_t PURECONTROL_TAILLE_PILE = 8000;
+const time_t PURECONTROL_MARGE_RENOUVELLEMENT_S = 60;
 
 struct DonneesPureControl {
-  String token;
+  String clientId;
+  String clientSecret;
   String identifiants[4];
   float temperatures[4];
   bool aEnvoyer[4] = { false, false, false, false };
@@ -17,7 +22,8 @@ struct DonneesPureControl {
 };
 
 struct DonneesPelletsPureControl {
-  String token;
+  String clientId;
+  String clientSecret;
   String ip;
   String identifiant;
   unsigned int periodeMinutes = 0;
@@ -37,6 +43,10 @@ time_t heureDernierTotalPellets = 0;
 String derniereIPPellets;
 String dernierIdentifiantPellets;
 unsigned int dernierePeriodePellets = 0;
+String jetonAccesPureControl;
+String clientIdJetonPureControl;
+String clientSecretJetonPureControl;
+time_t expirationJetonPureControl = 0;
 
 bool IdentifiantPureControlValide(const String &identifiant) {
   if (identifiant.length() == 0 || identifiant.length() > 10) return false;
@@ -48,18 +58,101 @@ bool IdentifiantPureControlValide(const String &identifiant) {
   return nonNul;
 }
 
-bool TokenPureControlValide(const String &token) {
-  if (token.length() != 32) return false;
-  for (size_t i = 0; i < token.length(); i++) {
-    if (token[i] < 0x21 || token[i] > 0x7e) return false;
+bool ObtenirJetonPureControl(const String &clientId, const String &clientSecret,
+                             String &jeton) {
+  const time_t maintenant = time(nullptr);
+  if (clientId.length() == 0 || clientSecret.length() == 0 ||
+      maintenant < 1600000000) {
+    Serial.println("PureControl : identifiants OAuth ou heure système invalides.");
+    return false;
   }
-  return true;
+  if (clientId == clientIdJetonPureControl &&
+      clientSecret == clientSecretJetonPureControl &&
+      jetonAccesPureControl.length() > 0 &&
+      expirationJetonPureControl > maintenant + PURECONTROL_MARGE_RENOUVELLEMENT_S) {
+    jeton = jetonAccesPureControl;
+    return true;
+  }
+  if (!MemoireSuffisantePourTLS("PureControl")) return false;
+
+  NetworkClientSecure client;
+  client.setInsecure();
+  client.setHandshakeTimeout(TLS_NEGOCIATION_MAX_S);
+  HTTPClient requete;
+  requete.setConnectTimeout(5000);
+  requete.setTimeout(5000);
+  bool succes = false;
+  if (!requete.begin(client, PURECONTROL_TOKEN_URL)) {
+    Serial.println("PureControl : initialisation HTTPS du service OAuth impossible.");
+  } else {
+    requete.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    requete.addHeader("Connection", "close");
+    const String corps = "grant_type=client_credentials&client_id=" +
+                         urlEncode(clientId) + "&client_secret=" +
+                         urlEncode(clientSecret);
+    const int codeHTTP = requete.POST(corps);
+    String reponse;
+    if (codeHTTP >= 0) {
+      reponse = requete.getString();
+    }
+
+    if (codeHTTP == 200) {
+      JsonDocument document;
+      DeserializationError erreur = deserializeJson(document, reponse);
+      if (erreur || !document["access_token"].is<const char *>() ||
+          !document["expires_in"].is<unsigned long>()) {
+        Serial.println("PureControl : réponse OAuth invalide (jeton ou durée absents).");
+      } else {
+        const String nouveauJeton = document["access_token"].as<String>();
+        const unsigned long duree = document["expires_in"].as<unsigned long>();
+        if (nouveauJeton.length() == 0 ||
+            duree <= static_cast<unsigned long>(PURECONTROL_MARGE_RENOUVELLEMENT_S)) {
+          Serial.println("PureControl : jeton OAuth vide ou durée de validité insuffisante.");
+        } else {
+          jetonAccesPureControl = nouveauJeton;
+          clientIdJetonPureControl = clientId;
+          clientSecretJetonPureControl = clientSecret;
+          expirationJetonPureControl = maintenant + static_cast<time_t>(duree);
+          jeton = jetonAccesPureControl;
+          Serial.println("Jeton d'accès PureControl obtenu.");
+          succes = true;
+        }
+      }
+    } else {
+      const String erreur = codeHTTP < 0 ? requete.errorToString(codeHTTP) :
+                            "HTTP " + String(codeHTTP);
+      char detailTLS[128] = {};
+      client.lastError(detailTLS, sizeof(detailTLS));
+      reponse.replace('\r', ' ');
+      reponse.replace('\n', ' ');
+      if (reponse.length() > 120) reponse.remove(120);
+      Serial.println("Echec authentification PureControl : " + erreur +
+                     (detailTLS[0] != '\0' ? " (TLS/réseau : " + String(detailTLS) + ")" : "") +
+                     (reponse.length() > 0 ? " — " + reponse : ""));
+    }
+    requete.end();
+  }
+  client.stop();
+  return succes;
 }
+
+void InvaliderJetonPureControl(const String &jeton) {
+  if (jeton == jetonAccesPureControl) {
+    jetonAccesPureControl = "";
+    expirationJetonPureControl = 0;
+  }
+}
+
 template<typename T>
-bool EnvoyerMesuresPureControl(const String &token, time_t horodatage,
+bool EnvoyerMesuresPureControl(const String &clientId, const String &clientSecret,
+                               time_t horodatage,
                                const String identifiants[], const T valeurs[],
                                size_t nombreValeurs) {
+  DIAGNOSTIC_CHRONO(PureControl);
   if (nombreValeurs == 0) return false;
+  if (!MemoireSuffisantePourTLS("PureControl")) return false;
+  String jeton;
+  if (!ObtenirJetonPureControl(clientId, clientSecret, jeton)) return false;
 
   JsonDocument document;
   JsonObject valeursJSON = document["values"].to<JsonObject>();
@@ -72,6 +165,7 @@ bool EnvoyerMesuresPureControl(const String &token, time_t horodatage,
 
   NetworkClientSecure client;
   client.setInsecure();
+  client.setHandshakeTimeout(TLS_NEGOCIATION_MAX_S);  // 120 s par défaut
   HTTPClient requete;
   requete.setConnectTimeout(5000);
   requete.setTimeout(5000);
@@ -79,7 +173,7 @@ bool EnvoyerMesuresPureControl(const String &token, time_t horodatage,
   if (!requete.begin(client, PURECONTROL_URL)) {
     Serial.println("PureControl : initialisation HTTPS impossible");
   } else {
-    requete.addHeader("Authorization", String("Bearer ") + token);
+    requete.addHeader("Authorization", String("Bearer ") + jeton);
     requete.addHeader("Content-Type", "application/json");
     requete.addHeader("Connection", "close");
     const int codeHTTP = requete.POST(corps);
@@ -94,6 +188,7 @@ bool EnvoyerMesuresPureControl(const String &token, time_t horodatage,
       Serial.println("Mesures PureControl envoyées.");
       succes = true;
     } else {
+      if (codeHTTP == 401) InvaliderJetonPureControl(jeton);
       const String erreur = codeHTTP < 0 ? requete.errorToString(codeHTTP) : "HTTP " + String(codeHTTP);
       char detailTLS[128] = {};
       client.lastError(detailTLS, sizeof(detailTLS));
@@ -118,7 +213,9 @@ void TacheEnvoiPureControl(void *) {
       nombreValeurs++;
     }
   }
-  EnvoyerMesuresPureControl(donneesPureControl.token, donneesPureControl.horodatage,
+  EnvoyerMesuresPureControl(donneesPureControl.clientId,
+                            donneesPureControl.clientSecret,
+                            donneesPureControl.horodatage,
                             identifiants, valeurs, nombreValeurs);
   tachePureControlActive = false;
   vTaskDelete(nullptr);
@@ -128,7 +225,7 @@ void GestionTemperaturesPureControl(unsigned long maintenant) {
   if (PureControlPeriodeMinutes == 0) {
     return;
   }
-  if (!TokenPureControlValide(PureControlApiToken)) {
+  if (PureControlClientId.length() == 0 || PureControlClientSecret.length() == 0) {
     return;
   }
   if (ModeReseau != 0) {
@@ -137,7 +234,9 @@ void GestionTemperaturesPureControl(unsigned long maintenant) {
   if (!HeureValide) {
     return;
   }
-  if (tachePureControlActive) {
+  // Une seule session HTTPS PureControl à la fois (~40 Ko chacune) ; en cas
+  // d'échec, la prochaine tentative intervient au prochain intervalle prévu.
+  if (tachePureControlActive || tachePelletsPureControlActive) {
     return;
   }
 
@@ -151,7 +250,8 @@ void GestionTemperaturesPureControl(unsigned long maintenant) {
     return;
   }
 
-  donneesPureControl.token = PureControlApiToken;
+  donneesPureControl.clientId = PureControlClientId;
+  donneesPureControl.clientSecret = PureControlClientSecret;
   donneesPureControl.horodatage = horodatage;
   uint8_t nombreValeurs = 0;
   for (int i = 0; i < 4; i++) {
@@ -228,7 +328,8 @@ void TacheEnvoiPureControlPellets(void *) {
     } else {
       const String identifiants[] = { donneesPelletsPureControl.identifiant };
       const double valeurs[] = { totalPellets - dernierTotalPellets };
-      if (EnvoyerMesuresPureControl(donneesPelletsPureControl.token,
+      if (EnvoyerMesuresPureControl(donneesPelletsPureControl.clientId,
+                                    donneesPelletsPureControl.clientSecret,
                                     donneesPelletsPureControl.horodatage,
                                     identifiants, valeurs, 1)) {
         dernierTotalPellets = totalPellets;
@@ -244,9 +345,11 @@ void TacheEnvoiPureControlPellets(void *) {
 void GestionPelletsPureControl(unsigned long maintenant) {
   if (PureControlPelletPeriodeMinutes == 0 ||
       !IdentifiantPureControlValide(PureControlPelletId) ||
-      !TokenPureControlValide(PureControlApiToken) ||
+      PureControlClientId.length() == 0 ||
+      PureControlClientSecret.length() == 0 ||
       ModeReseau != 0 ||
       !HeureValide ||
+      tachePureControlActive ||
       tachePelletsPureControlActive) {
     return;
   }
@@ -263,7 +366,8 @@ void GestionPelletsPureControl(unsigned long maintenant) {
     return;
   }
 
-  donneesPelletsPureControl.token = PureControlApiToken;
+  donneesPelletsPureControl.clientId = PureControlClientId;
+  donneesPelletsPureControl.clientSecret = PureControlClientSecret;
   donneesPelletsPureControl.ip = PureControlPelletIP;
   donneesPelletsPureControl.identifiant = PureControlPelletId;
   donneesPelletsPureControl.periodeMinutes = PureControlPelletPeriodeMinutes;

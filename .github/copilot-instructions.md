@@ -90,3 +90,9 @@ caching the Enlighten session-id cookie for the Enphase Envoy source (commit
 earlier, non-git-tracked working copy of the same project
 (`Solar_Router_V17_27` / `Solar-Router-F1ATB-optimise-enphase-envoy`) used earlier in this session —
 prefer this git-tracked clone going forward so changes are diffable and traceable.
+
+## Git — commits
+
+- Ne jamais ajouter la mention `Co-authored-by: Copilot` ni aucun autre trailer Copilot aux
+  messages de commit. Les commits doivent être créés uniquement avec le message demandé ou
+  choisi pour le dépôt.

@@ -12,6 +12,7 @@ const char *PureControlHtml = R"====(
     .pc-ligne { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
     .pc-ligne label { flex: 1 1 260px; }
     .pc-ligne input, .pc-ligne select { flex: 1 1 180px; min-height: 32px; font-size: 16px; }
+    .pc-ligne input[type="checkbox"] { flex: 0 0 auto; min-height: auto; }
     .pc-action { text-align: center; margin: 18px; }
     #pcStatus { text-align: center; min-height: 24px; }
   </style>
@@ -22,9 +23,20 @@ const char *PureControlHtml = R"====(
   <h2>Envoi des mesures vers PureControl</h2>
   <div class="pc-zone">
     <div class="pc-ligne">
-      <label for="pcToken">API token (32 caractères) :</label>
-      <input id="pcToken" type="password" maxlength="32" autocomplete="new-password">
+      <label for="pcClientId">Client ID :</label>
+      <input id="pcClientId" type="text" maxlength="128" autocomplete="off">
     </div>
+    <div class="pc-ligne">
+      <label for="pcClientSecret">Client secret :</label>
+      <input id="pcClientSecret" type="password" maxlength="256" autocomplete="new-password">
+    </div>
+    <p id="pcSecretHint">Le secret enregistré n’est jamais affiché. Laissez ce champ vide pour le conserver.</p>
+    <div class="pc-ligne">
+      <label for="pcClearCredentials">Effacer les identifiants PureControl enregistrés :</label>
+      <input id="pcClearCredentials" type="checkbox">
+    </div>
+    <p>Le jeton d’accès OAuth (valide environ 30 minutes) est obtenu et renouvelé automatiquement.</p>
+    <p>La page locale utilise HTTP, LittleFS n’est pas chiffré et les certificats TLS PureControl ne sont pas vérifiés. Utilisez uniquement sur un réseau de confiance.</p>
     <div class="pc-ligne">
       <label for="pcPeriode">Période d'envoi (minutes, 0 = désactivé) :</label>
       <input id="pcPeriode" type="number" min="0" max="1440" step="1" value="1">
@@ -114,7 +126,12 @@ const char *PureControlHtml = R"====(
         const reponse = await fetch("/PureControlConfig", { cache: "no-store" });
         if (!reponse.ok) throw new Error("Erreur HTTP " + reponse.status);
         const config = await reponse.json();
-        document.getElementById("pcToken").value = config.apiToken || "";
+        document.getElementById("pcClientId").value = config.clientId || "";
+        document.getElementById("pcClientSecret").value = "";
+        document.getElementById("pcSecretHint").textContent = config.clientSecretConfigured
+          ? "Un secret est déjà enregistré. Laissez ce champ vide pour le conserver."
+          : "Saisissez le secret fourni par PureControl.";
+        document.getElementById("pcClearCredentials").checked = false;
         document.getElementById("pcPeriode").value = config.periodeMinutes;
         document.getElementById("pcPelletIP").value = config.pelletIP || "192.168.0.11";
         document.getElementById("pcPelletId").value = config.pelletId || "";
@@ -127,7 +144,9 @@ const char *PureControlHtml = R"====(
     }
 
     async function EnregistrerPureControl() {
-      const token = document.getElementById("pcToken").value;
+      const clientId = document.getElementById("pcClientId").value.trim();
+      const clientSecret = document.getElementById("pcClientSecret").value;
+      const clearCredentials = document.getElementById("pcClearCredentials").checked;
       const periodeMinutes = Number(document.getElementById("pcPeriode").value);
       const pelletIP = document.getElementById("pcPelletIP").value.trim();
       const pelletId = document.getElementById("pcPelletId").value.trim();
@@ -145,7 +164,9 @@ const char *PureControlHtml = R"====(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            apiToken: token,
+            clientId,
+            clientSecret,
+            clearCredentials,
             periodeMinutes,
             elements,
             pelletIP,
@@ -156,6 +177,7 @@ const char *PureControlHtml = R"====(
         const message = await reponse.text();
         if (!reponse.ok) throw new Error(message || ("Erreur HTTP " + reponse.status));
         AfficherEtatPureControl("Configuration PureControl sauvegardée.", false);
+        await ChargerPureControl();
       } catch (erreur) {
         AfficherEtatPureControl("Échec de la sauvegarde : " + erreur.message, true);
       }

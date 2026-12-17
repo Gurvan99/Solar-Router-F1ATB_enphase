@@ -3,6 +3,7 @@
 // ********************
 #include <Arduino.h>
 #include "Actions.h"
+#include "DiagnosticLight.h"
 #include <WiFiClient.h>
 
 
@@ -286,6 +287,7 @@ void Action::InitGpio(int FreqPWM) {  //Initialise les sorties GPIO pour des rel
   }
 }
 void Action::CallExterne(String host, String url, int port) {
+  DIAGNOSTIC_CHRONO(CommandeHTTP);
   if (url != "") {
     // Use WiFiClient class to create TCP connections
     WiFiClient clientExt;

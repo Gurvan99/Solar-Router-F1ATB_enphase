@@ -376,6 +376,7 @@
 
 //Librairies
 #include <Arduino.h>
+#include "DiagnosticLight.h"
 #include "ZendureReserve.h"
 #include <WiFi.h>
 #include <esp_wifi.h>  // SR19 2026 / accès couche IDF Espressif (bas niveau) pour WPS depuis gestionnaire ESP32 en 3.3.6+
@@ -437,6 +438,7 @@
 #define MODE_MULTISINUS 2
 #define MODE_TRAINSINUS 3
 #define MODE_PWM 4
+#define ZENDURE_PERIODE_MIN_MS 2000UL  // intervalle minimal entre deux débuts de lecture Zendure
 #define MODE_DEMISINUS 5
 
 
@@ -483,7 +485,8 @@ unsigned int MQTTRepet = 0;
 unsigned long MQTTIP = 0;
 unsigned int MQTTPort = 1883;
 String MQTTHost = "";  // Nom d'hôte du broker MQTT (ex. broker cloud) - prioritaire sur MQTTIP si renseigné
-String PureControlApiToken = "";
+String PureControlClientId = "";
+String PureControlClientSecret = "";
 unsigned int PureControlPeriodeMinutes = 1;
 int PureControlCanal[4] = { 0, 1, -1, -1 };
 String PureControlId[4] = { "", "", "", "" };
@@ -721,10 +724,18 @@ unsigned long ZendureBatteryIP = 0;  // Adresse IP de la batterie Zendure
 int ReserveBatterieZendure = 0;      // W réservés à la batterie Zendure (non routés) si T action >= TreserveBatt
 int AmorceBatterieZendure = 10;      // Puissance minimale d'amorçage réservée à la batterie Zendure (W)
 float PowerSecteur = -1;             // Puissance secteur Zendure (W). -1 = invalide
-float PwBattery = 0;                 // Puissance délivrée par la batterie Zendure (W)
+float PwBattery = 0;                 // Puissance Zendure packInputPower (W)
 bool ZendurePowerValide = false;
+bool ZendurePuissanceBatterieValide = false;
 float PwBatteryCharge = -1;         // Puissance de charge de la batterie Zendure (outputPackPower). -1 = invalide
 int BatteryStatus = -1;             // Etat de charge batterie Zendure en % (electricLevel). -1 = invalide
+float ZendurePuissanceSolaire = -1;
+bool ZendurePuissanceSolaireValide = false;
+double EnergieSolaireZendureJourWh = 0.0;
+bool EnergieSolaireZendureValide = false;
+double EnergieBatterieZendureJourWh = 0.0;
+bool EnergieBatterieZendureValide = false;
+String DateEnergieSolaireZendure = "";
 #ifndef ROUTEUR_BUILD_LIGHT
 String EnvoySessionIdCookie = "";  // Cookie `sessionId` renvoyé par l'API Enphase Envoy pour les requêtes authentifiées, reutilisé pour accélerer les appels suivants (~25ms economisés par rapport a Bearer Token)
 unsigned long lastTokenUpdate = 0;  //interval de temps depuis dernier Token Enphase //SR19
@@ -861,6 +872,45 @@ float IntegrErrorPw[LES_ACTIONS_LENGTH];  //Integral de l'erreur
 float Propor[LES_ACTIONS_LENGTH];         // correction proportionnelle
 float DeriveF[LES_ACTIONS_LENGTH];        // Derive erreur filtrée
 float IntegrErrorPwSecu[LES_ACTIONS_LENGTH];  //Integral de la sécurité PuissanceMaxSoutirage (uniquement actions forcées On, 0=pas de restriction)
+
+enum MotifDebugRoutage : uint32_t {
+  DEBUG_PERIODE = 1,
+  DEBUG_TEMPERATURE_INVALIDE = 2,
+  DEBUG_TARIF = 4,
+  DEBUG_CONDITION_EXTERNE = 8,
+  DEBUG_VACANCES = 16,
+  DEBUG_FORCE_OFF = 32,
+  DEBUG_FORCE_ON = 64,
+  DEBUG_SECURITE_TEMPERATURE = 128,
+  DEBUG_RESERVE_ZENDURE = 256,
+  DEBUG_SECURITE_SOUTIRAGE = 512
+};
+
+struct EtatDebugRoutage {
+  bool actif = false;
+  int canalTemp = -1;
+  int periode = -1;
+  float temperature = -120.0f;
+  byte typeConfigure = 1;
+  byte typeEffectif = 1;
+  int vmin = 0;
+  int vmax = 0;
+  uint32_t motifs = 0;
+  float puissance = 0.0f;
+  float puissanceAction = 0.0f;
+  float reserveW = 0.0f;
+  float seuil = 0.0f;
+  float vmaxW = 0.0f;
+  float erreur = 0.0f;
+  float integral = 0.0f;
+  float proportionnel = 0.0f;
+  float derivee = 0.0f;
+  float retardF = 100.0f;
+  int retard = 100;
+  bool enRoutage = false;
+};
+
+EtatDebugRoutage EtatRoutageDebug[LES_ACTIONS_LENGTH];
 
 //Variables in RAM for interruptions
 volatile unsigned long lastIT = 0;
@@ -1600,9 +1650,15 @@ void Task_LectureRMS(void *pvParameters) {
       }
 #endif
       if (Source == "Zendure") {
+        // Une lecture toutes les 2 s au plus : la pause est comptée depuis le début de la
+        // lecture, sans descendre sous la pause historique (300 ms + ralentissement).
+        const unsigned long debutZendure = millis();
         LectureZendure3CT();
         LastRMS_Millis = millis();
-        PeriodeProgMillis = 300 + ralenti;  //On adapte la vitesse pour ne pas surchargé Wifi
+        const unsigned long dureeZendure = LastRMS_Millis - debutZendure;
+        const unsigned long pauseZendure =
+          dureeZendure < ZENDURE_PERIODE_MIN_MS ? ZENDURE_PERIODE_MIN_MS - dureeZendure : 0;
+        PeriodeProgMillis = max(300 + ralenti, pauseZendure);  //On adapte la vitesse pour ne pas surchargé Wifi
       }
 
 #ifndef ROUTEUR_BUILD_LIGHT
@@ -1630,6 +1686,7 @@ void Task_LectureRMS(void *pvParameters) {
    **********************
 */
 void loop() {
+  DIAGNOSTIC_CHRONO(Boucle);
 
   //Estimation charge coeur
   unsigned long tps = millis();
@@ -1647,7 +1704,10 @@ void loop() {
   //Gestion des serveurs
   //********************
   ArduinoOTA.handle();
-  server.handleClient();
+  {
+    DIAGNOSTIC_CHRONO(Web);
+    server.handleClient();
+  }
   LireSerial();
   // Vérifie si un nouveau client Telnet
   if (telnetServer.hasClient()) {
@@ -1723,9 +1783,10 @@ void loop() {
       PuisMaxI_T = max(PuisMaxI_T, PuissanceI_T);
       PuisMaxI_M = max(PuisMaxI_M, PuissanceI_M);
       
-      JourHeureChange();
-      EnergieQuotidienne();
       H_Ouvre_Equivalent(dt);
+      JourHeureChange();
+      FinaliserNouvelleJourneeCumulsOuverture(tps);
+      EnergieQuotidienne();
     }
 
     if (tps - previousOverProdMillis >= 200) {
@@ -1777,6 +1838,7 @@ void loop() {
   //Vérification Ethernet, WIFI et de la puissance
   //*********************************************
   if (tps - previousWifiMillis > 30000) {  //Test présence WIFI toutes les 30s et autres
+    DIAGNOSTIC_CHRONO(Reseau);
     if (!wifi_connectedIPV6G && WiFi.globalIPv6().toString().length() > 4) {
       StockMessage("IPv6 globale: [" + WiFi.globalIPv6().toString() + "]");
       wifi_connectedIPV6G = true;
@@ -1883,6 +1945,9 @@ void loop() {
   if ((ESP32_Type >= 4 && ESP32_Type <= 9) || ESP32_Type == 101) Ecran_Loop();
   //Port Série
   LireSerial();
+#ifdef ROUTEUR_DIAGNOSTIC_WEB
+  JournalDiagnostic();
+#endif
   delay(1);
 }  // Fin du loop core 1
 
@@ -1959,6 +2024,16 @@ void infoSerieAP() {
 // ***********************************
 
 void EnergieQuotidienne() {
+
+  if (HeureValide && DateAMJ.length() > 0 &&
+      DateEnergieSolaireZendure != DateAMJ) {
+    EnergieSolaireZendureJourWh = 0.0;
+    EnergieSolaireZendureValide = false;
+    EnergieBatterieZendureJourWh = 0.0;
+    EnergieBatterieZendureValide = false;
+    ReinitialiserIntegrationZendureBatterie();
+    DateEnergieSolaireZendure = DateAMJ;
+  }
 
   if (HeureValide && Source != "Ext") {
 

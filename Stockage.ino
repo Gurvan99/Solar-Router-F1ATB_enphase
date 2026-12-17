@@ -1,23 +1,412 @@
 // Stockage.ino
 
 #include <Arduino.h>
+#include <limits.h>
 #include <math.h>
+#include "ZendureSolaire.h"
 String Record_Conf = "";
+String SansAccentsCSV(String texte);
 static String DateJourneeCumulsOuverture = "";
 static unsigned long DerniereTentativeCumulsOuvertureMillis = 0;
+static const char *FichierCumulsPellets = "/cumuls_pellets.json";
+static const char *FichierCumulsPelletsTemp = "/cumuls_pellets.tmp";
+
+struct EtatHistoriquePellets {
+  bool referenceValide = false;
+  double dernierTotal = 0;
+  String dateDerniereReference;
+  double cumulJour = 0;
+  String dateCumulJour;
+  bool cumulJourValide = false;
+};
+
+static EtatHistoriquePellets EtatPellets;
+static bool EtatPelletsCharge = false;
+
+bool DateHistoriquePelletsValide(const String &date) {
+  if (date.length() != 8) return false;
+  for (size_t i = 0; i < date.length(); i++) {
+    if (date[i] < '0' || date[i] > '9') return false;
+  }
+  return true;
+}
+
+void ChargerEtatHistoriquePellets() {
+  if (EtatPelletsCharge) return;
+  EtatPelletsCharge = true;
+  if (!LittleFS.exists(FichierCumulsPellets)) return;
+
+  File fichier = LittleFS.open(FichierCumulsPellets, "r");
+  if (!fichier) {
+    Serial.println("Erreur d'ouverture du fichier de cumul pellets");
+    StockMessage("Erreur de lecture du cumul pellets");
+    return;
+  }
+
+  JsonDocument document;
+  DeserializationError erreur = deserializeJson(document, fichier);
+  fichier.close();
+  if (erreur ||
+      !document["dernierTotal"].is<double>() ||
+      !document["dateDerniereReference"].is<const char *>() ||
+      !document["cumulJour"].is<double>() ||
+      !document["dateCumulJour"].is<const char *>() ||
+      !document["cumulJourValide"].is<bool>()) {
+    Serial.println("Fichier de cumul pellets invalide; une nouvelle référence sera nécessaire");
+    StockMessage("Cumul pellets invalide, nouvelle référence requise");
+    return;
+  }
+
+  EtatHistoriquePellets etat;
+  etat.dernierTotal = document["dernierTotal"].as<double>();
+  etat.dateDerniereReference = document["dateDerniereReference"].as<String>();
+  etat.cumulJour = document["cumulJour"].as<double>();
+  etat.dateCumulJour = document["dateCumulJour"].as<String>();
+  etat.cumulJourValide = document["cumulJourValide"].as<bool>();
+  etat.referenceValide = true;
+  if (!isfinite(etat.dernierTotal) || etat.dernierTotal < 0 ||
+      !isfinite(etat.cumulJour) || etat.cumulJour < 0 ||
+      !DateHistoriquePelletsValide(etat.dateDerniereReference) ||
+      !DateHistoriquePelletsValide(etat.dateCumulJour)) {
+    Serial.println("Valeurs hors limites dans le fichier de cumul pellets");
+    StockMessage("Cumul pellets invalide, nouvelle référence requise");
+    return;
+  }
+  EtatPellets = etat;
+}
+
+bool EnregistrerEtatHistoriquePellets(double dernierTotal,
+                                      const String &dateDerniereReference,
+                                      double cumulJour,
+                                      const String &dateCumulJour,
+                                      bool cumulJourValide) {
+  JsonDocument document;
+  document["dernierTotal"] = dernierTotal;
+  document["dateDerniereReference"] = dateDerniereReference;
+  document["cumulJour"] = cumulJour;
+  document["dateCumulJour"] = dateCumulJour;
+  document["cumulJourValide"] = cumulJourValide;
+
+  String contenu;
+  serializeJson(document, contenu);
+  File fichier = LittleFS.open(FichierCumulsPelletsTemp, FILE_WRITE);
+  if (!fichier) {
+    Serial.println("Erreur d'ouverture du fichier temporaire de cumul pellets");
+    StockMessage("Erreur d'écriture du cumul pellets");
+    return false;
+  }
+  size_t ecrits = fichier.print(contenu);
+  fichier.close();
+  if (ecrits != contenu.length() ||
+      !LittleFS.rename(FichierCumulsPelletsTemp, FichierCumulsPellets)) {
+    LittleFS.remove(FichierCumulsPelletsTemp);
+    Serial.println("Erreur d'enregistrement du cumul pellets");
+    StockMessage("Erreur d'écriture du cumul pellets");
+    return false;
+  }
+  return true;
+}
+
+int NombreColonnesAvantPellets(const String &entete) {
+  int positionPellets = entete.indexOf("Pellets consommes (kg)");
+  if (positionPellets < 0) {
+    positionPellets = entete.indexOf("Pellets consommés (kg)");
+  }
+  if (positionPellets < 0) return -1;
+
+  int nombreSeparateurs = 0;
+  for (int i = 0; i < positionPellets; i++) {
+    if (entete[i] == ',') nombreSeparateurs++;
+  }
+  return nombreSeparateurs;
+}
+
+String MettreValeurPelletsDansLigne(const String &ligne, bool colonneExistante,
+                                    const String &valeur, const String &entete) {
+  const int nombreSeparateurs = NombreColonnesAvantPellets(entete);
+  if (nombreSeparateurs < 0) return "";
+  int position = -1;
+  for (int i = 0; i < nombreSeparateurs; i++) {
+    position = ligne.indexOf(',', position + 1);
+    if (position < 0) return "";
+  }
+  position++;
+  if (colonneExistante) {
+    int fin = ligne.indexOf(',', position);
+    if (fin < 0) return "";
+    return ligne.substring(0, position) + valeur + ligne.substring(fin);
+  }
+  return ligne.substring(0, position) + valeur + "," + ligne.substring(position);
+}
+
+bool EnteteContientColonnePellets(const String &entete) {
+  return entete.indexOf("Pellets consommés (kg)") >= 0 ||
+         entete.indexOf("Pellets consommes (kg)") >= 0;
+}
+
+String EnteteHistoriqueAvecPellets(const String &entete, const String &enteteParDefaut) {
+  if (EnteteContientColonnePellets(entete)) return entete;
+  String resultat = entete;
+  if (resultat.indexOf(",Heure Déci. ,Message") >= 0) {
+    resultat.replace(",Heure Déci. ,Message",
+                     ",Pellets consommes (kg),Heure Déci. ,Message");
+    return resultat;
+  }
+  if (resultat.indexOf(",Heure Deci. ,Message") >= 0) {
+    resultat.replace(",Heure Deci. ,Message",
+                     ",Pellets consommes (kg),Heure Deci. ,Message");
+    return resultat;
+  }
+  return enteteParDefaut;
+}
+
+bool MettreAJourLigneHistoriquePellets(const String &date, const String &valeur,
+                                       const String &nouvelEntete) {
+  String nomFichier = "/Mois_Wh_" + date.substring(0, 6) + ".csv";
+  String nomTemporaire = nomFichier + ".tmp";
+  bool sourceExiste = LittleFS.exists(nomFichier);
+  File source;
+  if (sourceExiste) {
+    source = LittleFS.open(nomFichier, "r");
+    if (!source) {
+      Serial.println("Erreur d'ouverture du CSV pour corriger les pellets");
+      StockMessage("Erreur de correction de l'historique pellets");
+      return false;
+    }
+  }
+
+  LittleFS.remove(nomTemporaire);
+  File temporaire = LittleFS.open(nomTemporaire, FILE_WRITE);
+  if (!temporaire) {
+    if (source) source.close();
+    Serial.println("Erreur d'ouverture du CSV temporaire pour les pellets");
+    StockMessage("Erreur de correction de l'historique pellets");
+    return false;
+  }
+
+  bool ecritureValide = true;
+  String enteteSource = "";
+  String enteteSortie = "";
+  String entetesEnAttente = "";
+  String ligneCible = "";
+  String enteteCible = "";
+  bool ligneCibleEnAttente = false;
+  bool correctionEcrite = false;
+  const long dateNumerique = date.toInt();
+
+  auto ecrire = [&](const String &texte) {
+    if (!ecritureValide) return;
+    if (temporaire.print(texte) != texte.length()) ecritureValide = false;
+  };
+  auto ecrireEnteteEtCorrection = [&](const String &ligne, bool enteteAvecPellets,
+                                      const String &enteteCorrection) {
+    if (enteteSortie != enteteCorrection) {
+      ecrire(enteteCorrection + "\r\n");
+      enteteSortie = enteteCorrection;
+    }
+    String ligneCorrigee =
+        MettreValeurPelletsDansLigne(ligne, enteteAvecPellets, valeur,
+                                     enteteCorrection);
+    if (ligneCorrigee == "") {
+      ecritureValide = false;
+      return;
+    }
+    ecrire(ligneCorrigee + "\r\n");
+    correctionEcrite = true;
+  };
+
+  while (sourceExiste && source.available() && ecritureValide) {
+    String ligne = source.readStringUntil('\n');
+    ligne.trim();
+    if (ligne.startsWith("Date,")) {
+      if (ligneCibleEnAttente) {
+        entetesEnAttente += ligne + "\r\n";
+        enteteSource = ligne;
+      } else {
+        enteteSource = ligne;
+        enteteSortie = ligne;
+        ecrire(ligne + "\r\n");
+      }
+      continue;
+    }
+
+    int separateur = ligne.indexOf(',');
+    String dateLigne = separateur > 0 ? ligne.substring(0, separateur) : "";
+    if (DateHistoriquePelletsValide(dateLigne)) {
+      const long dateLigneNumerique = dateLigne.toInt();
+      if (dateLigne == date) {
+        if (ligneCibleEnAttente) {
+          ecrire(ligneCible + "\r\n");
+          ecrire(entetesEnAttente);
+          entetesEnAttente = "";
+          enteteSortie = enteteSource;
+        }
+        ligneCible = ligne;
+        enteteCible = enteteSource;
+        ligneCibleEnAttente = true;
+        continue;
+      }
+
+      if (ligneCibleEnAttente) {
+        if (dateLigneNumerique > dateNumerique) {
+          ecrireEnteteEtCorrection(
+            ligneCible,
+            EnteteContientColonnePellets(enteteCible),
+            EnteteHistoriqueAvecPellets(enteteCible, nouvelEntete));
+        } else {
+          ecrire(ligneCible + "\r\n");
+        }
+        ecrire(entetesEnAttente);
+        entetesEnAttente = "";
+        enteteSortie = enteteSource;
+        ligneCibleEnAttente = false;
+      } else if (dateLigneNumerique > dateNumerique && !correctionEcrite) {
+          ecrireEnteteEtCorrection(
+            date + ",,,,,,Recuperation pellets apres redemarrage", false,
+            nouvelEntete);
+      }
+    }
+    ecrire(ligne + "\r\n");
+  }
+
+  if (ligneCibleEnAttente && ecritureValide) {
+    ecrireEnteteEtCorrection(
+      ligneCible,
+      EnteteContientColonnePellets(enteteCible),
+      EnteteHistoriqueAvecPellets(enteteCible, nouvelEntete));
+    ecrire(entetesEnAttente);
+  } else if (!correctionEcrite && ecritureValide) {
+    ecrireEnteteEtCorrection(
+      date + ",,,,,,Recuperation pellets apres redemarrage", false,
+      nouvelEntete);
+  }
+
+  if (source) source.close();
+  temporaire.close();
+  if (!ecritureValide || !LittleFS.rename(nomTemporaire, nomFichier)) {
+    LittleFS.remove(nomTemporaire);
+    Serial.println("Erreur d'écriture du CSV corrigé pour les pellets");
+    StockMessage("Erreur de correction de l'historique pellets");
+    return false;
+  }
+  return true;
+}
+
+bool ActualiserConsommationPellets(const String &dateLigne, String &valeurCSV,
+                                   String &compteurCSV,
+                                   bool &nouveauReleveValide,
+                                   const String &enteteCSV) {
+  ChargerEtatHistoriquePellets();
+  nouveauReleveValide = false;
+  compteurCSV = "";
+  String dateReleve = DateHistoriquePelletsValide(DateAMJ) ? DateAMJ : dateLigne;
+  if (!DateHistoriquePelletsValide(dateReleve)) return false;
+
+  double totalPellets;
+  if (!LireTotalPellets(PureControlPelletIP, totalPellets)) {
+    if (EtatPellets.cumulJourValide &&
+        EtatPellets.dateCumulJour != dateLigne &&
+        !MettreAJourLigneHistoriquePellets(
+          EtatPellets.dateCumulJour, String(EtatPellets.cumulJour, 2), enteteCSV)) {
+      return false;
+    }
+    if (EtatPellets.cumulJourValide && EtatPellets.dateCumulJour == dateLigne) {
+      valeurCSV = String(EtatPellets.cumulJour, 2);
+      return true;
+    }
+    return false;
+  }
+  compteurCSV = String(totalPellets, 2);
+
+  EtatHistoriquePellets prochainEtat = EtatPellets;
+  if (!prochainEtat.referenceValide) {
+    prochainEtat.cumulJour = 0;
+    prochainEtat.dateCumulJour = dateReleve;
+    prochainEtat.cumulJourValide = false;
+    prochainEtat.referenceValide = true;
+  } else {
+    if (prochainEtat.dateCumulJour != prochainEtat.dateDerniereReference) {
+      if (prochainEtat.cumulJourValide &&
+          !MettreAJourLigneHistoriquePellets(
+            prochainEtat.dateCumulJour, String(prochainEtat.cumulJour, 2), enteteCSV)) {
+        return false;
+      }
+      prochainEtat.cumulJour = 0;
+      prochainEtat.dateCumulJour = prochainEtat.dateDerniereReference;
+      prochainEtat.cumulJourValide = false;
+    }
+    if (totalPellets >= prochainEtat.dernierTotal) {
+      prochainEtat.cumulJour += totalPellets - prochainEtat.dernierTotal;
+      prochainEtat.cumulJourValide = true;
+    } else {
+      Serial.println("Compteur pellets en baisse; réinitialisation de la référence");
+    }
+  }
+
+  const bool cumulPourAutreJour = prochainEtat.cumulJourValide &&
+    prochainEtat.dateCumulJour != dateLigne;
+  if (cumulPourAutreJour) {
+    if (!MettreAJourLigneHistoriquePellets(
+          prochainEtat.dateCumulJour, String(prochainEtat.cumulJour, 2), enteteCSV)) {
+      return false;
+    }
+    prochainEtat.cumulJour = 0;
+    prochainEtat.dateCumulJour = dateReleve;
+    prochainEtat.cumulJourValide = false;
+  }
+  prochainEtat.dernierTotal = totalPellets;
+  prochainEtat.dateDerniereReference = dateReleve;
+
+  if (!EnregistrerEtatHistoriquePellets(prochainEtat.dernierTotal,
+                                        prochainEtat.dateDerniereReference,
+                                        prochainEtat.cumulJour,
+                                        prochainEtat.dateCumulJour,
+                                        prochainEtat.cumulJourValide)) {
+    if (EtatPellets.cumulJourValide && EtatPellets.dateCumulJour == dateLigne) {
+      valeurCSV = String(EtatPellets.cumulJour, 2);
+      return true;
+    }
+    return false;
+  }
+
+  EtatPellets = prochainEtat;
+  nouveauReleveValide = true;
+  if (EtatPellets.cumulJourValide && EtatPellets.dateCumulJour == dateLigne) {
+    valeurCSV = String(EtatPellets.cumulJour, 2);
+    return true;
+  }
+  return false;
+}
+
+bool LireConsommationPelletsJour(double &consommation) {
+  ChargerEtatHistoriquePellets();
+  if (!DateHistoriquePelletsValide(DateAMJ) ||
+      !EtatPellets.cumulJourValide ||
+      EtatPellets.dateCumulJour != DateAMJ ||
+      !isfinite(EtatPellets.cumulJour) ||
+      EtatPellets.cumulJour < 0) {
+    return false;
+  }
+  consommation = EtatPellets.cumulJour;
+  return true;
+}
+
+bool LireDernierCompteurPellets(double &compteur) {
+  ChargerEtatHistoriquePellets();
+  if (!EtatPellets.referenceValide ||
+      !isfinite(EtatPellets.dernierTotal) ||
+      EtatPellets.dernierTotal < 0) {
+    return false;
+  }
+  compteur = EtatPellets.dernierTotal;
+  return true;
+}
 
 String DateOperationnelleCumulsOuverture() {
   time_t maintenant;
   time(&maintenant);
   struct tm heureLocale;
   if (!localtime_r(&maintenant, &heureLocale) || heureLocale.tm_year < 120) return "";
-
-  if (heureLocale.tm_hour < 23 ||
-      (heureLocale.tm_hour == 23 && heureLocale.tm_min < 30)) {
-    heureLocale.tm_mday--;
-    time_t veille = mktime(&heureLocale);
-    if (veille == -1 || !localtime_r(&veille, &heureLocale)) return "";
-  }
 
   char date[9];
   if (strftime(date, sizeof(date), "%Y%m%d", &heureLocale) != 8) return "";
@@ -152,13 +541,7 @@ void GestionCumulsOuverture(unsigned long maintenant) {
   if (date == "") return;
 
   if (date != DateJourneeCumulsOuverture) {
-    if (DateJourneeCumulsOuverture != "") {
-      for (int i = 0; i < LES_ACTIONS_LENGTH; i++) {
-        LesActions[i].H_Ouvre = 0;
-        LesActions[i].H_OuvreRoutage = 0;
-        LesActions[i].H_OuvreForce = 0;
-      }
-    }
+    if (DateJourneeCumulsOuverture != "") return;
     DateJourneeCumulsOuverture = date;
     LireCumulsOuverture(date);
     DerniereTentativeCumulsOuvertureMillis = maintenant;
@@ -168,6 +551,23 @@ void GestionCumulsOuverture(unsigned long maintenant) {
     DerniereTentativeCumulsOuvertureMillis = maintenant;
     EnregistrerCumulsOuverture();
   }
+}
+
+void FinaliserNouvelleJourneeCumulsOuverture(unsigned long maintenant) {
+  if (!HeureValide || DateJourneeCumulsOuverture == "") return;
+
+  String date = DateOperationnelleCumulsOuverture();
+  if (date == "" || date == DateJourneeCumulsOuverture) return;
+
+  for (int i = 0; i < LES_ACTIONS_LENGTH; i++) {
+    LesActions[i].H_Ouvre = 0;
+    LesActions[i].H_OuvreRoutage = 0;
+    LesActions[i].H_OuvreForce = 0;
+  }
+  DateJourneeCumulsOuverture = date;
+  LireCumulsOuverture(date);
+  DerniereTentativeCumulsOuvertureMillis = maintenant;
+  EnregistrerCumulsOuverture();
 }
 
 void EcritureEnROM() {
@@ -313,6 +713,15 @@ void RecordEnergieMinuit(String date) {
   // Ces compteurs servent aussi pour UxI et ils sont en float car les incréments de calcul d'énergie sont petits
   conf["Energie_M_Soutiree_float"] = double(Energie_M_Soutiree);
   conf["Energie_M_Injectee_float"] = double(Energie_M_Injectee);
+  conf["EnergieSolaireZendureJourWh"] = EnergieSolaireZendureJourWh;
+  conf["EnergieSolaireZendureValide"] = EnergieSolaireZendureValide;
+  conf["EnergieBatterieZendureJourWh"] = EnergieBatterieZendureJourWh;
+  conf["EnergieBatterieZendureValide"] = EnergieBatterieZendureValide;
+  if (date.length() > 0) {
+    conf["DateEnergieSolaireZendure"] = date;
+  } else {
+    conf["DateEnergieSolaireZendure"] = DateEnergieSolaireZendure;
+  }
 
   String Json;
   serializeJson(conf, Json);
@@ -353,9 +762,19 @@ if ( (Source == "UxIx3") || (Source == "UxI") || (Source == "Zendure") )
   conf["Energie_M_Injectee_float"] =  (double) Energie_M_Injectee ;
 }
 
+  conf["EnergieSolaireZendureJourWh"] = EnergieSolaireZendureJourWh;
+  conf["EnergieSolaireZendureValide"] = EnergieSolaireZendureValide;
+  conf["EnergieBatterieZendureJourWh"] = EnergieBatterieZendureJourWh;
+  conf["EnergieBatterieZendureValide"] = EnergieBatterieZendureValide;
+  if (date.length() > 0) {
+    conf["DateEnergieSolaireZendure"] = date;
+  } else {
+    conf["DateEnergieSolaireZendure"] = DateEnergieSolaireZendure;
+  }
+
   String Json;
   serializeJson(conf, Json);
- 
+
   File file = LittleFS.open("/EnergieMinuit.eng", FILE_WRITE);
   file.print(Json);  //Fichier au format JSON
   file.close();
@@ -392,6 +811,13 @@ void LectureConsoMatinJour(void) {
     Serial.println(error.c_str());
     return;
   }
+
+  EnergieSolaireZendureJourWh = conf["EnergieSolaireZendureJourWh"] | 0.0;
+  EnergieSolaireZendureValide = conf["EnergieSolaireZendureValide"] | false;
+  EnergieBatterieZendureJourWh = conf["EnergieBatterieZendureJourWh"] | 0.0;
+  EnergieBatterieZendureValide = conf["EnergieBatterieZendureValide"] | false;
+  DateEnergieSolaireZendure =
+      String(conf["DateEnergieSolaireZendure"] | "");
 
   // lecture des compteurs à minuit, qui servent de référence pour calculer les soutirage et injection jour
   EAS_T_J0 = conf["Energie_T_Soutiree"];  //Triac
@@ -435,6 +861,12 @@ void RAZ_Histo_Conso() {
   Energie_T_Injectee = 0;
   Energie_M_Soutiree = 0;
   Energie_M_Injectee = 0;
+  EnergieSolaireZendureJourWh = 0.0;
+  EnergieSolaireZendureValide = false;
+  EnergieBatterieZendureJourWh = 0.0;
+  EnergieBatterieZendureValide = false;
+  ReinitialiserIntegrationZendureBatterie();
+  DateEnergieSolaireZendure = DateAMJ;
   RecordEnergieMinuit("");
 }
 //Importation des paramètres
@@ -503,7 +935,8 @@ void DeserializeConfiguration(String json) {
   EnphaseUser = conf["EnphaseUser"].as<String>();
   EnphasePwd = conf["EnphasePwd"].as<String>();
   EnphaseSerial = conf["EnphaseSerial"].as<String>();
-  PureControlApiToken = conf["PureControlApiToken"] | PureControlApiToken;
+  PureControlClientId = conf["PureControlClientId"] | PureControlClientId;
+  PureControlClientSecret = conf["PureControlClientSecret"] | PureControlClientSecret;
   PureControlPeriodeMinutes = conf["PureControlPeriodeMinutes"] | PureControlPeriodeMinutes;
   for (int i = 0; i < 4; i++) {
     PureControlCanal[i] = conf["PureControlCanal" + String(i)].isNull()
@@ -660,7 +1093,8 @@ String SerializeConfiguration() {
   conf["EnphaseUser"] = EnphaseUser;
   conf["EnphasePwd"] = EnphasePwd;
   conf["EnphaseSerial"] = EnphaseSerial;
-  conf["PureControlApiToken"] = PureControlApiToken;
+  conf["PureControlClientId"] = PureControlClientId;
+  conf["PureControlClientSecret"] = PureControlClientSecret;
   conf["PureControlPeriodeMinutes"] = PureControlPeriodeMinutes;
   for (int i = 0; i < 4; i++) {
     conf["PureControlCanal" + String(i)] = PureControlCanal[i];
@@ -810,7 +1244,7 @@ void Record_Data(String dateAMJ, String MesSage, int16_t HeureCouranteDeci_) {
   String Data = dateAMJ + "," + String(EnergieJour_M_Soutiree) + "," + String(EnergieJour_M_Injectee);
 
   if (EnergieJour_M_Soutiree > 1000000 || EnergieJour_M_Injectee > 1000000) Data = dateAMJ + ", ,";  //Aberration à certains ReseT
-  New_Record_Conf += "," + Filtre_Nom(nomSondeMobile) + " / Soutirée," + Filtre_Nom(nomSondeMobile) + " / Injectée";
+  New_Record_Conf += "," + Filtre_Nom(nomSondeMobile) + " / Soutiree," + Filtre_Nom(nomSondeMobile) + " / Injectee";
   if (nomSondeFixe != "" && nomSfixePpos != "" && biSonde && EnergieJour_T_Soutiree < 1000000) {
     New_Record_Conf += "," + Filtre_Nom(nomSondeFixe) + " / " + Filtre_Nom(nomSfixePpos);
     Data += "," + String(EnergieJour_T_Soutiree);
@@ -825,31 +1259,198 @@ void Record_Data(String dateAMJ, String MesSage, int16_t HeureCouranteDeci_) {
     New_Record_Conf += ",";  //Colonne vide
     Data += ",";
   }
-  New_Record_Conf += ",Heure Déci. ,Message";
+  New_Record_Conf += ",Conso solaire (Wh),Production solaire (Wh)";
+  unsigned long energieBatterieWh;
+  String energieBatterieCSV = "";
+  if (EnergieBatterieZendureValide &&
+      ZendureSolaire::ArrondirEnergieWh(EnergieBatterieZendureJourWh,
+                                        energieBatterieWh)) {
+    energieBatterieCSV = String(energieBatterieWh);
+  }
+  Data += "," + energieBatterieCSV;
+  unsigned long energieProductionSolaireWh;
+  String productionSolaireCSV = "";
+  if (EnergieSolaireZendureValide &&
+      ZendureSolaire::ArrondirEnergieWh(EnergieSolaireZendureJourWh,
+                                        energieProductionSolaireWh)) {
+    productionSolaireCSV = String(energieProductionSolaireWh);
+  }
+  Data += "," + productionSolaireCSV;
+  New_Record_Conf += ",Pellets consommes (kg),Heure Deci. ,Message,Wh Routage actions 0+1,Wh Force actions 0+1,Compteur pellets (PQT)";
+  String ConsommationPelletsCSV = "";
+  String CompteurPelletsCSV = "";
+  bool nouveauRelevePelletsValide = false;
+  ActualiserConsommationPellets(dateAMJ, ConsommationPelletsCSV, CompteurPelletsCSV,
+                                nouveauRelevePelletsValide, New_Record_Conf);
   float Duree = float(HeureCouranteDeci_) / 100.0;
-  Data += "," + String(Duree) + "," + MesSage;
+  Data += "," + ConsommationPelletsCSV + "," + String(Duree) + "," + SansAccentsCSV(MesSage) +
+          "," + EnergieCumuleeActionsCSV(true) + "," +
+          EnergieCumuleeActionsCSV(false) + "," + CompteurPelletsCSV;
   if (!LittleFS.exists(AM_file)) {
     File file = LittleFS.open(AM_file, FILE_WRITE);
-    file.print(New_Record_Conf + "\r\n");
-    file.close();
-  } else {
-
-    if (New_Record_Conf != Record_Conf) {  // Nouvelle configuration
-      Record_Conf = New_Record_Conf;
-      File fileJ = LittleFS.open(AM_file, FILE_APPEND);
-      fileJ.print(Record_Conf + "\r\n");
-      fileJ.close();
+    if (!file) {
+      Serial.println("Erreur d'ouverture du fichier mensuel en écriture");
+      StockMessage("Erreur d'écriture de l'historique mensuel");
+      return;
     }
+    String entete = New_Record_Conf + "\r\n";
+    size_t ecrits = file.print(entete);
+    file.close();
+    if (ecrits != entete.length()) {
+      Serial.println("Erreur d'écriture de l'en-tête mensuel");
+      StockMessage("Erreur d'écriture de l'historique mensuel");
+      return;
+    }
+    Record_Conf = New_Record_Conf;
+  } else if (New_Record_Conf != Record_Conf) {
+    File fileJ = LittleFS.open(AM_file, FILE_APPEND);
+    if (!fileJ) {
+      Serial.println("Erreur d'ouverture du fichier mensuel pour l'en-tête");
+      StockMessage("Erreur d'écriture de l'historique mensuel");
+      return;
+    }
+    String entete = New_Record_Conf + "\r\n";
+    size_t ecrits = fileJ.print(entete);
+    fileJ.close();
+    if (ecrits != entete.length()) {
+      Serial.println("Erreur d'écriture de la nouvelle configuration CSV");
+      StockMessage("Erreur d'écriture de l'historique mensuel");
+      return;
+    }
+    Record_Conf = New_Record_Conf;
   }
   File fileJ = LittleFS.open(AM_file, FILE_APPEND);
-  fileJ.print(Data + "\r\n");
+  if (!fileJ) {
+    Serial.println("Erreur d'ouverture du fichier mensuel pour la ligne");
+    StockMessage("Erreur d'écriture de l'historique mensuel");
+    return;
+  }
+  String ligne = Data + "\r\n";
+  size_t ecrits = fileJ.print(ligne);
   fileJ.close();
+  if (ecrits != ligne.length()) {
+    Serial.println("Erreur d'écriture de la ligne CSV");
+    StockMessage("Erreur d'écriture de l'historique mensuel");
+    return;
+  }
+
+  if (nouveauRelevePelletsValide &&
+      DateHistoriquePelletsValide(DateAMJ) &&
+      DateAMJ != dateAMJ &&
+      EtatPellets.dateCumulJour == dateAMJ) {
+    EtatHistoriquePellets prochainEtat = EtatPellets;
+    prochainEtat.cumulJour = 0;
+    prochainEtat.dateCumulJour = DateAMJ;
+    prochainEtat.cumulJourValide = false;
+    if (EnregistrerEtatHistoriquePellets(prochainEtat.dernierTotal,
+                                         prochainEtat.dateDerniereReference,
+                                         prochainEtat.cumulJour,
+                                         prochainEtat.dateCumulJour,
+                                         prochainEtat.cumulJourValide)) {
+      EtatPellets = prochainEtat;
+    }
+  }
 }
+String SansAccentsCSV(String texte) {
+  texte.replace("À", "A");
+  texte.replace("Á", "A");
+  texte.replace("Â", "A");
+  texte.replace("Ã", "A");
+  texte.replace("Ä", "A");
+  texte.replace("Å", "A");
+  texte.replace("Æ", "AE");
+  texte.replace("Ç", "C");
+  texte.replace("È", "E");
+  texte.replace("É", "E");
+  texte.replace("Ê", "E");
+  texte.replace("Ë", "E");
+  texte.replace("Ì", "I");
+  texte.replace("Í", "I");
+  texte.replace("Î", "I");
+  texte.replace("Ï", "I");
+  texte.replace("Ð", "D");
+  texte.replace("Ñ", "N");
+  texte.replace("Ò", "O");
+  texte.replace("Ó", "O");
+  texte.replace("Ô", "O");
+  texte.replace("Õ", "O");
+  texte.replace("Ö", "O");
+  texte.replace("Ø", "O");
+  texte.replace("Ù", "U");
+  texte.replace("Ú", "U");
+  texte.replace("Û", "U");
+  texte.replace("Ü", "U");
+  texte.replace("Ý", "Y");
+  texte.replace("Þ", "TH");
+  texte.replace("ß", "ss");
+  texte.replace("à", "a");
+  texte.replace("á", "a");
+  texte.replace("â", "a");
+  texte.replace("ã", "a");
+  texte.replace("ä", "a");
+  texte.replace("å", "a");
+  texte.replace("æ", "ae");
+  texte.replace("ç", "c");
+  texte.replace("è", "e");
+  texte.replace("é", "e");
+  texte.replace("ê", "e");
+  texte.replace("ë", "e");
+  texte.replace("ì", "i");
+  texte.replace("í", "i");
+  texte.replace("î", "i");
+  texte.replace("ï", "i");
+  texte.replace("ð", "d");
+  texte.replace("ñ", "n");
+  texte.replace("ò", "o");
+  texte.replace("ó", "o");
+  texte.replace("ô", "o");
+  texte.replace("õ", "o");
+  texte.replace("ö", "o");
+  texte.replace("ø", "o");
+  texte.replace("ù", "u");
+  texte.replace("ú", "u");
+  texte.replace("û", "u");
+  texte.replace("ü", "u");
+  texte.replace("ý", "y");
+  texte.replace("ÿ", "y");
+  texte.replace("Œ", "OE");
+  texte.replace("œ", "oe");
+  texte.replace("’", "'");
+  texte.replace("–", "-");
+  texte.replace("—", "-");
+  texte.replace("…", "...");
+  return texte;
+}
+
 String Filtre_Nom(String Nom) {
+  Nom = SansAccentsCSV(Nom);
   Nom.replace(",", ".");
   Nom.replace("#", "=");
   return Nom;
 }
+
+String EnergieCumuleeActionsCSV(bool enRoutage) {
+  if (NbActions < 2 || NbActions > LES_ACTIONS_LENGTH) return "";
+
+  double energieWh = 0.0;
+  for (int i = 0; i < 2; i++) {
+    double heures = enRoutage ? LesActions[i].H_OuvreRoutage
+                              : LesActions[i].H_OuvreForce;
+    int puissance = LesActions[i].PuissanceNominale;
+    if (!isfinite(heures) || heures < 0 ||
+        (heures > 0 && puissance <= 0)) {
+      return "";
+    }
+    energieWh += static_cast<double>(puissance) * heures;
+  }
+
+  if (!isfinite(energieWh) || energieWh < 0 ||
+      energieWh > static_cast<double>(ULONG_MAX) - 0.5) {
+    return "";
+  }
+  return String(static_cast<unsigned long>(energieWh + 0.5));
+}
+
 void LitLastRecord_Conf() {  // Lire la dernière configuration connue
 
   String ligne = "";

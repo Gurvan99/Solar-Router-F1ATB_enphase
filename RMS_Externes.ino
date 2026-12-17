@@ -10,6 +10,7 @@ void Liste_des_Noms() {  // Les noms des routeurs partenaires
 }
 
 void Liste_NomsEtats(int Idx_RMS) {
+  DIAGNOSTIC_CHRONO(Routeurs);
   if (RMS_NbCx[Idx_RMS] < 100) {
     RMS_NbCx[Idx_RMS]++;
   } else {

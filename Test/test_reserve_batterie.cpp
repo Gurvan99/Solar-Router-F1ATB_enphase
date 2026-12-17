@@ -1,4 +1,5 @@
 #include "../ZendureReserve.h"
+#include "../ZendureSolaire.h"
 
 #include <algorithm>
 #include <cmath>
@@ -82,6 +83,22 @@ class Action {
   ParaPeriode parametres;
   int arrets = 0;
   int marches = 0;
+  int tOnOff = 0;
+  byte NbPeriode = 0;
+  byte Type[8] = {};
+  int16_t Hdeb[8] = {};
+  int16_t Hfin[8] = {};
+  int16_t TinfForce[8] = {};
+  int16_t TsupForce[8] = {};
+  int16_t Hmin[8] = {};
+  int16_t Hmax[8] = {};
+  byte Tarif[8] = {};
+  byte SelAct[8] = {};
+  byte Ooff[8] = {};
+  byte O_on[8] = {};
+  int16_t ExtHequiv = 0;
+  int8_t ExtValide = 0;
+  int16_t ExtOuvert = 0;
 
   int CanalTempEnCours(int) const { return canalTemperature; }
   ParaPeriode ParaEnCours(int, float, int, int) const { return parametres; }
@@ -90,6 +107,42 @@ class Action {
 };
 
 Action LesActions[LES_ACTIONS_LENGTH];
+enum MotifDebugRoutage : uint32_t {
+  DEBUG_PERIODE = 1,
+  DEBUG_TEMPERATURE_INVALIDE = 2,
+  DEBUG_TARIF = 4,
+  DEBUG_CONDITION_EXTERNE = 8,
+  DEBUG_VACANCES = 16,
+  DEBUG_FORCE_OFF = 32,
+  DEBUG_FORCE_ON = 64,
+  DEBUG_SECURITE_TEMPERATURE = 128,
+  DEBUG_RESERVE_ZENDURE = 256,
+  DEBUG_SECURITE_SOUTIRAGE = 512
+};
+struct EtatDebugRoutage {
+  bool actif = false;
+  int canalTemp = -1;
+  int periode = -1;
+  float temperature = -120.0f;
+  byte typeConfigure = 1;
+  byte typeEffectif = 1;
+  int vmin = 0;
+  int vmax = 0;
+  uint32_t motifs = 0;
+  float puissance = 0.0f;
+  float puissanceAction = 0.0f;
+  float reserveW = 0.0f;
+  float seuil = 0.0f;
+  float vmaxW = 0.0f;
+  float erreur = 0.0f;
+  float integral = 0.0f;
+  float proportionnel = 0.0f;
+  float derivee = 0.0f;
+  float retardF = 100.0f;
+  int retard = 100;
+  bool enRoutage = false;
+};
+EtatDebugRoutage EtatRoutageDebug[LES_ACTIONS_LENGTH];
 volatile int NbActions = 0;
 byte Actif[LES_ACTIONS_LENGTH] = {};
 volatile int Retard[LES_ACTIONS_LENGTH] = {};
@@ -120,6 +173,7 @@ int HeureCouranteDeci = 0;
 int LTARFbin = 0;
 byte ReacCACSI = 1;
 float PuissanceMaxSoutirage = 0;
+bool ModeVacances = false;
 int16_t ITmode = 0;
 byte ModePara = 0;
 float temperature[4] = {};
@@ -531,6 +585,125 @@ void testerSimulationTemporelleReserveBatterie() {
            "sans acceptation, seule l'amorce minimale de 10 W reste réservée");
 }
 
+void testerIntegrationsEnergieZendure() {
+  float puissance = -1;
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"properties\":{\"solarInputPower\":525,\"other\":1}}",
+               puissance)
+               && proche(puissance, 525),
+           "lit la puissance solaire dans properties");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"solarInputPower\" \t:\n 12.5e1}", puissance)
+               && proche(puissance, 1250),
+           "accepte les espaces et la notation exponentielle");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"solarInputPower\":0}", puissance)
+               && proche(puissance, 0),
+           "accepte une puissance nulle");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"packInputPower\":0,\"outputHomePower\":505,\"outputPackPower\":0}",
+               "outputHomePower", puissance)
+               && proche(puissance, 505),
+           "lit la puissance délivrée par la batterie");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"packInputPower\":125,\"outputHomePower\":505}",
+               "packInputPower", puissance)
+               && proche(puissance, 125),
+           "lit packInputPower indépendamment de outputHomePower");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"packInputPower\":125}", "packInputPower", puissance)
+               && proche(puissance, 125),
+           "lit packInputPower même sans outputHomePower");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"packInputPower\":0}", "packInputPower", puissance)
+               && proche(puissance, 0),
+           "accepte une puissance packInputPower nulle");
+  verifier(ZendureSolaire::LirePuissance(
+               "{\"packInputPower\":null,\"outputHomePower\":505}",
+               "outputHomePower", puissance)
+               && proche(puissance, 505),
+           "lit outputHomePower même si packInputPower est invalide");
+
+  const char* invalides[] = {
+      nullptr,
+      "{}",
+      "{\"solarInputPower\":null}",
+      "{\"solarInputPower\":\"50\"}",
+      "{\"solarInputPower\":true}",
+      "{\"solarInputPower\":-1}",
+      "{\"solarInputPower\":NaN}",
+      "{\"solarInputPower\":+1}",
+      "{\"solarInputPower\":01}",
+      "{\"solarInputPower\":1x}",
+      "{\"solarInputPower\":1 \"other\":2}",
+      "{\"solarInputPower\":1e9999}",
+  };
+  for (const char* json : invalides) {
+    puissance = -1;
+    verifier(!ZendureSolaire::LirePuissance(json, puissance) && puissance == -1,
+             "rejette une valeur absente ou invalide sans modifier la sortie");
+  }
+  const char* puissancesBatterieInvalides[] = {
+      "{}",
+      "{\"packInputPower\":505}",
+      "{\"outputHomePower\":null}",
+      "{\"outputHomePower\":\"50\"}",
+      "{\"outputHomePower\":-1}",
+      "{\"outputHomePower\":NaN}",
+  };
+  for (const char* json : puissancesBatterieInvalides) {
+    puissance = -1;
+    verifier(!ZendureSolaire::LirePuissance(
+                 json, "outputHomePower", puissance) &&
+                 puissance == -1,
+             "rejette une puissance batterie absente ou invalide");
+  }
+  const char* puissancesPackInvalides[] = {
+      "{}",
+      "{\"outputHomePower\":505}",
+      "{\"packInputPower\":null,\"outputHomePower\":505}",
+      "{\"packInputPower\":\"50\"}",
+      "{\"packInputPower\":-1}",
+      "{\"packInputPower\":NaN}",
+  };
+  for (const char* json : puissancesPackInvalides) {
+    puissance = -1;
+    verifier(!ZendureSolaire::LirePuissance(
+                 json, "packInputPower", puissance) &&
+                 puissance == -1,
+             "rejette packInputPower absent ou invalide");
+  }
+
+  double energieWh = 0;
+  verifier(ZendureSolaire::IntegrerEnergie(energieWh, 1000, 3600000)
+               && proche(energieWh, 1000),
+           "intègre 1000 W pendant une heure en 1000 Wh");
+  verifier(ZendureSolaire::IntegrerEnergie(energieWh, 500, 1800000)
+               && proche(energieWh, 1250),
+           "cumule plusieurs intervalles");
+  verifier(ZendureSolaire::IntegrerEnergie(energieWh, 1000, 0)
+               && proche(energieWh, 1250),
+           "un intervalle nul n'ajoute pas d'énergie");
+  verifier(!ZendureSolaire::IntegrerEnergie(energieWh, -1, 3600000)
+               && proche(energieWh, 1250),
+           "une puissance négative est rejetée sans modifier le cumul");
+  verifier(!ZendureSolaire::IntegrerEnergie(
+               energieWh, std::numeric_limits<float>::quiet_NaN(), 3600000)
+               && proche(energieWh, 1250),
+           "une puissance non finie est rejetée sans modifier le cumul");
+
+  unsigned long energieEntiereWh = 0;
+  verifier(ZendureSolaire::ArrondirEnergieWh(123.49, energieEntiereWh) &&
+               energieEntiereWh == 123,
+           "formate l'énergie en Wh entiers comme les autres valeurs du CSV");
+  verifier(ZendureSolaire::ArrondirEnergieWh(123.5, energieEntiereWh) &&
+               energieEntiereWh == 124,
+           "arrondit les Wh au plus proche");
+  verifier(!ZendureSolaire::ArrondirEnergieWh(-1, energieEntiereWh) &&
+               energieEntiereWh == 124,
+           "ne modifie pas la valeur formatée pour une énergie invalide");
+}
+
 }  // namespace
 
 int main() {
@@ -540,6 +713,7 @@ int main() {
   testerGestionOverproductionDeuxActions();
   testerGestionOverproductionReevalueSeuil();
   testerSimulationTemporelleReserveBatterie();
+  testerIntegrationsEnergieZendure();
   std::cout << "\n" << testsReussis << " réussis, " << testsEchoues << " échoués\n";
   return testsEchoues == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -4,6 +4,7 @@
 
 
 void Call_RTE_data() {
+  DIAGNOSTIC_CHRONO(Tempo);
   char buffer[MAX_SIZE_T];
   const char* adr_RTE_Host = "www.services-rte.com";
   String Host = String(adr_RTE_Host);

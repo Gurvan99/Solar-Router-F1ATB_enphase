@@ -103,6 +103,73 @@ const char *MainHtml = R"====(
       background-color: rgba(250, 250, 200, 0.5);
     }
 
+    .zendureMesures {
+      display: none;
+    }
+
+    .accueilMesures {
+      display: grid;
+      gap: 6px;
+      background-color: rgba(30, 30, 30, 0.3);
+      padding: 10px;
+      border: 2px inset grey;
+      border-radius: 10px;
+      color: black;
+    }
+
+    .gridMesuresAccueil,
+    .zendureMesures {
+      grid-template-columns: minmax(100px, 1.3fr) repeat(2, minmax(85px, 1fr));
+      gap: 2px;
+      text-align: right;
+    }
+
+    .gridMesuresAccueil,
+    .pelletsMesures {
+      display: grid;
+    }
+
+    .gridMesuresAccueil > div,
+    .zendureMesures > div,
+    .pelletsMesures > div {
+      padding: 8px;
+    }
+
+    .accueilEntete,
+    .accueilSousEntete,
+    .pelletsEntete {
+      background-color: rgba(62, 194, 247, 0.5);
+      font-weight: bold;
+    }
+
+    .accueilSousEntete {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
+
+    .tarifsAccueil {
+      display: flex;
+      gap: 4px;
+      text-align: center;
+    }
+
+    .tarifsAccueil > div {
+      flex: 1;
+      padding: 8px;
+      background-color: rgba(62, 194, 247, 0.5);
+    }
+
+    .pelletsMesures {
+      grid-template-columns: minmax(180px, 1fr) minmax(100px, 1fr);
+      gap: 2px;
+      text-align: right;
+    }
+
+    .zendureEntete {
+      background-color: rgba(62, 194, 247, 0.5);
+      font-weight: bold;
+    }
+
     .item_Force {
       grid-column: 4 / span 3;
       background-color: rgba(62, 194, 247, 0.5);

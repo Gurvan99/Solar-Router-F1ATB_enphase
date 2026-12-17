@@ -1,5 +1,6 @@
 {
   "zendure_host": "REMPLACER_PAR_IP_DU_COMPTEUR",
+  "zendure_battery": "REMPLACER_PAR_IP_BATTERY",
   "poll_interval_seconds": 5,
   "web_port": 8081
 }

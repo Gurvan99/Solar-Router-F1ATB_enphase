@@ -57,6 +57,16 @@ R"====(
     }
 
     .Bbrut { border: inset 8px azure; }
+    #debugRoutageTable { width: 100%; border-collapse: collapse; }
+    #debugRoutageTable th, #debugRoutageTable td {
+      border: 1px solid #aaa;
+      padding: 5px;
+      text-align: left;
+      vertical-align: top;
+    }
+    #debugRoutageTable th { background-color: #ccc; }
+    #debugRoutageContexte { margin-bottom: 8px; }
+    .debugErreur { color: #a00; font-weight: bold; }
 
     .dispT { display: none; }
 
@@ -211,6 +221,13 @@ R"====(
 #endif
 R"====(
   <div id="donneeDistante">Données distantes</div>
+
+  <!-- Diagnostic du routage -->
+  <div>D&eacute;bogage du routage</div>
+  <div id="DebugRoutage" class="tableau bloc">
+    <div id="debugRoutageContexte">Chargement...</div>
+  </div>
+  <br>
 
   <!-- Données ESP32 -->
   <div>Données ESP32</div>

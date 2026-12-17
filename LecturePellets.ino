@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 bool LireTotalPellets(const String &ip, double &total) {
+  DIAGNOSTIC_CHRONO(Pellets);
   IPAddress adresse;
   if (!adresse.fromString(ip)) {
     Serial.println("Pellets : adresse IP invalide.");

@@ -184,35 +184,21 @@ function Force(NumAction, Force) {
 
 // Fonction d'adaptation de l'affichage en fonction de la source
 function AdaptationSource() {
-  let col4="auto";
-  let col5="auto";
-  if (biSonde) {
-    if ( F.nomSfixePpos=="") { 
-      GID('nomSfixePpos').innerHTML = '';
-      GID('nomSfixePpos').style.padding = '0px';
-      GID('PwS_T').innerHTML = '';
-      GID('PVAS_T').innerHTML = '';
-      GID('EAJS_T').innerHTML = '';
-      GID('EAS_T').innerHTML = '';
-      GID('PMS_T').innerHTML = '';
-      col4="0px";  
-    }
-    if ( F.nomSfixePneg=="") { 
-      GID('nomSfixePneg').innerHTML = '';
-      GID('nomSfixePneg').style.padding = '0px';
-      GID('PwI_T').innerHTML = '';
-      GID('PVAI_T').innerHTML = '';
-      GID('EAJI_T').innerHTML = '';
-      GID('EAI_T').innerHTML = '';
-      GID('PMI_T').innerHTML = '';
-      col5="0px";  
-    }
+  if (!biSonde) return;
 
-    const collection = document.getElementsByClassName('grid-container2M');
-    for (let i = 0; i < collection.length; i++) { 
-      collection[i].style.gridTemplateColumns = "auto auto auto "+col4 +" " + col5 +" auto";
-    }
+  const lignesSondeFixe = [
+    ['nomSfixePpos', 'PwS_T', 'EAJS_T', F.nomSfixePpos],
+    ['nomSfixePneg', 'PwI_T', 'EAJI_T', F.nomSfixePneg]
+  ];
+  let sondeFixeVisible = false;
+  for (const [libelle, puissance, energie, nom] of lignesSondeFixe) {
+    const visible = nom !== "";
+    GID(libelle).style.display = visible ? '' : 'none';
+    GID(puissance).style.display = visible ? '' : 'none';
+    GID(energie).style.display = visible ? '' : 'none';
+    sondeFixeVisible = sondeFixeVisible || visible;
   }
+  GID('nomSondeFixe').style.display = sondeFixeVisible ? '' : 'none';
 }
 
 
@@ -303,90 +289,49 @@ function Init() {
   GH("LesGraphes", "<p id='SVG_WhJour'></p>");
   // LIGHT_ONLY_END
   
-  let S = ''; 
+  let S = '<div class="accueilMesures">';
+  S += '<div class="tarifsAccueil">';
+  S += '<div id="couleurTarif_jour" class="ce">Tarif</div>';
+  S += '<div id="couleurTarif_J1" class="ce">Tarif J1</div>';
+  S += '</div>';
+  S += '<div class="gridMesuresAccueil">';
+  S += '<div class="accueilEntete le" id="nomSondeMobile">Maison</div>';
+  S += '<div class="accueilEntete">Instantanée (W)</div>';
+  S += '<div class="accueilEntete">Total du jour (Wh)</div>';
+  S += '<div class="le">Soutirée</div>';
+  S += '<div class="W" id="PwS_M"></div>';
+  S += '<div class="Wh" id="EAJS_M"></div>';
+  S += '<div class="le">Injectée</div>';
+  S += '<div class="W" id="PwI_M"></div>';
+  S += '<div class="Wh" id="EAJI_M"></div>';
   if (biSonde) {
-    S = '<div class="grid-container2M">';
-    S += '<div class="item1 ce" id="nomSondeMobile">Maison</div>';
-    S += '<div class="item2 ce" id="nomSondeFixe">Triac/SSR</div>';
-    S += '<div class="item3 ce" id="couleurTarif_jour">Tarif</div>';
-
-    S += '<div class="item4 ce">Soutirée</div>';
-    S += '<div class="item5 ce">Injectée</div>';
-    S += '<div class="item6 ce" id="nomSfixePpos">Conso.</div>';
-    S += '<div class="item7 ce" id="nomSfixePneg">Produite</div>';
-    S += '<div id="couleurTarif_J1" class="item14 ce">Tarif J1</div>';
-
-    S += '<div class="item8 W">Puissance Active <small>(Pw)</small></div>';
-    S += '<div class="item9 W" id="PwS_M"></div>';
-    S += '<div class="item10 W" id="PwI_M"></div>';
-    S += '<div class="item11 W" id="PwS_T"></div>';
-    S += '<div class="item12 W" id="PwI_T"></div>';
-    S += '<div class="item13 W">W</div>';
-
-    S += '<div class="VA le">Puissance Apparente</div>';
-    S += '<div class="VA" id="PVAS_M"></div>';
-    S += '<div class="VA" id="PVAI_M"></div>';
-    S += '<div class="VA" id="PVAS_T"></div>';
-    S += '<div class="VA" id="PVAI_T"></div>';
-    S += '<div class="VA">VA</div>';
-
-    S += '<div class="W le">Puissance Active Max du jour</div>';
-    S += '<div class="W" id="PMS_M"></div>';
-    S += '<div class="W" id="PMI_M"></div>';
-    S += '<div class="W" id="PMS_T"></div>';
-    S += '<div class="W" id="PMI_T"></div>';
-    S += '<div class="W">W</div>';
-
-    S += '<div class="Wh le">Energie Active du jour</div>';
-    S += '<div class="Wh" id="EAJS_M"></div>';
-    S += '<div class="Wh" id="EAJI_M"></div>';
+    S += '<div class="accueilSousEntete" id="nomSondeFixe">Triac/SSR</div>';
+    S += '<div class="le" id="nomSfixePpos">Conso.</div>';
+    S += '<div class="W" id="PwS_T"></div>';
     S += '<div class="Wh" id="EAJS_T"></div>';
+    S += '<div class="le" id="nomSfixePneg">Produite</div>';
+    S += '<div class="W" id="PwI_T"></div>';
     S += '<div class="Wh" id="EAJI_T"></div>';
-    S += '<div class="Wh">Wh</div>';
-
-    S += '<div class="Wh le">Energie Active Totale</div>';
-    S += '<div class="Wh" id="EAS_M"></div>';
-    S += '<div class="Wh" id="EAI_M"></div>';
-    S += '<div class="Wh" id="EAS_T"></div>';
-    S += '<div class="Wh" id="EAI_T"></div>';
-    S += '<div class="Wh">Wh</div>';
-    S += '</div>';
-
-  } else {
-    S = '<div class="grid-container1">';
-    S += '<div class="item1 ce" id="nomSondeMobile">Maison</div>';
-    S += '<div class="item31 ce" id="couleurTarif_jour">Tarif</div>';
-
-    S += '<div class="item4 ce">Soutirée</div>';
-    S += '<div class="item5 ce">Injectée</div>';
-    S += '<div id="couleurTarif_J1" class="item14 ce">Tarif J1</div>';
-
-    S += '<div class="item8 W">Puissance Active <small>(Pw)</small></div>';
-    S += '<div class="item9 W" id="PwS_M"></div>';
-    S += '<div class="item10 W" id="PwI_M"></div>';
-    S += '<div class="item13 W">W</div>';
-
-    S += '<div class="VA le">Puissance Apparente</div>';
-    S += '<div class="VA" id="PVAS_M"></div>';
-    S += '<div class="VA" id="PVAI_M"></div>';
-    S += '<div class="VA">VA</div>';
-
-    S += '<div class="W le">Puissance Active Max du jour</div>';
-    S += '<div class="W" id="PMS_M"></div>';
-    S += '<div class="W" id="PMI_M"></div>';
-    S += '<div class="W">W</div>';
-
-    S += '<div class="Wh le">Energie Active du jour</div>';
-    S += '<div class="Wh" id="EAJS_M"></div>';
-    S += '<div class="Wh" id="EAJI_M"></div>';
-    S += '<div class="Wh">Wh</div>';
-
-    S += '<div class="Wh le">Energie Active Totale</div>';
-    S += '<div class="Wh" id="EAS_M"></div>';
-    S += '<div class="Wh" id="EAI_M"></div>';
-    S += '<div class="Wh">Wh</div>';
-    S += '</div>';
   }
+  S += '</div>';
+  S += '<div id="zendureMesures" class="zendureMesures">';
+  S += '<div class="zendureEntete le">Zendure</div>';
+  S += '<div class="zendureEntete">Instantanée (W)</div>';
+  S += '<div class="zendureEntete">Total du jour (Wh)</div>';
+  S += '<div class="le">Production solaire</div>';
+  S += '<div class="W" id="zendureSolaireW">—</div>';
+  S += '<div class="Wh" id="zendureSolaireWh">—</div>';
+  S += '<div class="le">Conso solaire</div>';
+  S += '<div class="W" id="zendureBatterieW">—</div>';
+  S += '<div class="Wh" id="zendureBatterieWh">—</div>';
+  S += '</div>';
+  S += '<div class="pelletsMesures">';
+  S += '<div class="pelletsEntete le">Pellets consommés — total du jour (kg)</div>';
+  S += '<div class="Wh" id="pelletsJour">—</div>';
+  S += '<div class="pelletsEntete le">Compteur cumulatif (PQT)</div>';
+  S += '<div class="Wh" id="pelletsCompteur">—</div>';
+  S += '</div>';
+  S += '</div>';
   
   GH("TabMesures", S);
   LoadParaFixe();
